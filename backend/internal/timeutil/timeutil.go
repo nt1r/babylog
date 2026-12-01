@@ -25,11 +25,28 @@ const MaxFutureSkew = 5 * time.Minute
 // ErrInvalidTimezone 表示传入了无法识别的 IANA 时区名称。
 var ErrInvalidTimezone = errors.New("时区参数无效")
 
-// LoadLocation 解析 IANA 时区名称；空字符串回落为 [DefaultTimezone]（Asia/Shanghai）。
+// defaultLocation 在包初始化时预加载默认时区（因已内嵌 time/tzdata，始终可用），供全仓 nil 时区回退复用。
+var defaultLocation = func() *time.Location {
+	loc, err := time.LoadLocation(DefaultTimezone)
+	if err != nil {
+		return time.UTC
+	}
+	return loc
+}()
+
+// OrDefaultLocation 在传入时区为 nil 时回退到缓存的 [DefaultTimezone]（Asia/Shanghai）。
+func OrDefaultLocation(loc *time.Location) *time.Location {
+	if loc != nil {
+		return loc
+	}
+	return defaultLocation
+}
+
+// LoadLocation 解析 IANA 时区名称；空字符串回落为缓存的 [DefaultTimezone]（Asia/Shanghai）。
 func LoadLocation(tz string) (*time.Location, error) {
 	trimmed := strings.TrimSpace(tz)
 	if trimmed == "" {
-		trimmed = DefaultTimezone
+		return defaultLocation, nil
 	}
 	// 拒绝 "Local" 以免依赖宿主机不确定时区配置。
 	if strings.EqualFold(trimmed, "local") {

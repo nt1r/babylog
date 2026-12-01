@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"gorm.io/gorm"
 
@@ -67,7 +68,7 @@ func (s *Store) InitializeAdministrator(ctx context.Context, username, password 
 		return ErrAdminExists
 	}
 
-	normName := NormalizeUsername(username)
+	normName := normalizeUsername(username)
 	var nameCount int64
 	if err := s.db.WithContext(ctx).Model(&User{}).Where("username_normalized = ?", normName).Count(&nameCount).Error; err != nil {
 		return fmt.Errorf("查询用户名状态失败: %w", err)
@@ -122,7 +123,7 @@ func (s *Store) CreateUser(ctx context.Context, username, password string, mustC
 		return nil, err
 	}
 
-	normName := NormalizeUsername(username)
+	normName := normalizeUsername(username)
 	var existing int64
 	if err := s.db.WithContext(ctx).Model(&User{}).Where("username_normalized = ?", normName).Count(&existing).Error; err != nil {
 		return nil, fmt.Errorf("查询用户名状态失败: %w", err)
@@ -192,7 +193,7 @@ func (s *Store) SetUserDisabledByUsername(ctx context.Context, username string, 
 		return nil, err
 	}
 	return s.setUserDisabled(ctx, func(tx *gorm.DB) *gorm.DB {
-		return tx.Where("username_normalized = ?", NormalizeUsername(username))
+		return tx.Where("username_normalized = ?", normalizeUsername(username))
 	}, disabled)
 }
 
@@ -243,7 +244,7 @@ func (s *Store) ResetUserPasswordByUsername(ctx context.Context, username, newPa
 		return nil, err
 	}
 	return s.resetUserPassword(ctx, func(tx *gorm.DB) *gorm.DB {
-		return tx.Where("username_normalized = ?", NormalizeUsername(username))
+		return tx.Where("username_normalized = ?", normalizeUsername(username))
 	}, newPassword, mustChangePassword, true)
 }
 
@@ -304,10 +305,14 @@ func (s *Store) resetUserPassword(ctx context.Context, locate func(*gorm.DB) *go
 	return &summary, nil
 }
 
-// Login 执行完整用户登录流程：按归一化用户名防爆破限流、获取全局 scrypt 并发槽、常量时间校验凭据、
-// 按结果更新失败计数并轮换签发新会话令牌。停用账号密码正确时返回 [ErrUserDisabled]（不计入失败次数）；
+// Login 执行完整用户登录流程：先拦截超长凭据防止 scrypt CPU DoS，再按归一化用户名防爆破限流、
+// 获取全局 scrypt 并发槽、常量时间校验凭据、按结果更新失败计数并轮换签发新会话令牌。
+// 凭据超长返回 [*ValidationError]；停用账号密码正确时返回 [ErrUserDisabled]（不计入失败次数）；
 // 凭据错误记录失败并返回 [ErrInvalidCredentials]；触发限流或并发槽满返回 [ErrRateLimited]。
 func (s *Store) Login(ctx context.Context, username, password, previousToken string) (*AuthUser, string, error) {
+	if utf8.RuneCountInString(username) > MaxUsernameLength || utf8.RuneCountInString(password) > MaxPasswordLength {
+		return nil, "", newValidationError("请输入有效的用户名和密码")
+	}
 	if err := s.guard.checkAllowed(username); err != nil {
 		return nil, "", err
 	}
@@ -317,7 +322,7 @@ func (s *Store) Login(ctx context.Context, username, password, previousToken str
 	}
 	defer release()
 
-	user, err := s.Authenticate(ctx, username, password)
+	user, err := s.authenticate(ctx, username, password)
 	release()
 	if err != nil {
 		return nil, "", err
@@ -335,12 +340,12 @@ func (s *Store) Login(ctx context.Context, username, password, previousToken str
 	return user, newToken, nil
 }
 
-// Authenticate 按不区分大小写的归一化用户名执行底层凭据校验（不含防爆破限流与 scrypt 并发保护，HTTP 登录须统一调用 [Store.Login]）：
+// authenticate 按不区分大小写的归一化用户名执行底层凭据校验（包内私有，外部登录统一经 [Store.Login] 走限流与并发保护）：
 // 无论账号是否存在都会执行完整 scrypt 派生与常量时间比对，缓解时序侧信道；
 // 仅当密码校验通过且账号被停用时返回 [ErrUserDisabled]，其余凭据错误统一返回 (nil, nil)。
-func (s *Store) Authenticate(ctx context.Context, username, password string) (*AuthUser, error) {
+func (s *Store) authenticate(ctx context.Context, username, password string) (*AuthUser, error) {
 	var user User
-	err := s.db.WithContext(ctx).Where("username_normalized = ?", NormalizeUsername(username)).Take(&user).Error
+	err := s.db.WithContext(ctx).Where("username_normalized = ?", normalizeUsername(username)).Take(&user).Error
 	exists := true
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		exists = false
@@ -382,6 +387,9 @@ func (s *Store) Authenticate(ctx context.Context, username, password string) (*A
 // ChangePassword 校验当前密码并更新用户新密码（scrypt 并发槽满时返回 [ErrRateLimited]），清除 must_change_password 标记，
 // 同时在单事务内吊销该用户全部历史会话并签发轮换后的新会话令牌。
 func (s *Store) ChangePassword(ctx context.Context, userID int64, currentPassword, newPassword string) (*AuthUser, string, error) {
+	if utf8.RuneCountInString(currentPassword) > MaxPasswordLength {
+		return nil, "", newValidationError("请输入有效的当前密码和新密码")
+	}
 	if err := ValidatePassword(newPassword); err != nil {
 		return nil, "", err
 	}
@@ -493,7 +501,7 @@ func (s *Store) ChangePassword(ctx context.Context, userID int64, currentPasswor
 
 // GetSession 根据会话令牌恢复有效且未停用的用户身份；令牌非法、过期、不存在或用户已停用时返回 (nil, nil) 并惰性清理。
 func (s *Store) GetSession(ctx context.Context, token string) (*AuthUser, error) {
-	if !IsSessionToken(token) {
+	if !isSessionToken(token) {
 		return nil, nil
 	}
 
@@ -537,7 +545,7 @@ func (s *Store) CreateSession(ctx context.Context, userID int64, previousToken s
 	expiresAt := nowMs + int64(SessionMaxAgeSeconds)*1000
 
 	err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if IsSessionToken(previousToken) {
+		if isSessionToken(previousToken) {
 			if delErr := tx.Where("token = ?", previousToken).Delete(&Session{}).Error; delErr != nil {
 				return delErr
 			}
@@ -559,7 +567,7 @@ func (s *Store) CreateSession(ctx context.Context, userID int64, previousToken s
 
 // RevokeSession 精准吊销指定会话令牌，不影响同用户其他端或其他用户的会话。
 func (s *Store) RevokeSession(ctx context.Context, token string) error {
-	if !IsSessionToken(token) {
+	if !isSessionToken(token) {
 		return nil
 	}
 	if err := s.db.WithContext(ctx).Where("token = ?", token).Delete(&Session{}).Error; err != nil {

@@ -11,7 +11,6 @@ import (
 
 	"github.com/nt1r/babylog/backend/internal/auth"
 	"github.com/nt1r/babylog/backend/internal/config"
-	"github.com/nt1r/babylog/backend/internal/database"
 )
 
 const (
@@ -35,56 +34,16 @@ func newUserCommand() *cobra.Command {
 	return userCmd
 }
 
-func openCLIAuthStore() (*database.DB, *auth.Store, error) {
-	dataDir, err := config.ResolveDataDir()
-	if err != nil {
-		return nil, nil, errors.New("无法打开数据库，请检查数据目录及权限")
-	}
-	db, err := database.Open(dataDir)
-	if err != nil {
-		return nil, nil, errors.New("无法打开数据库，请检查数据目录及权限")
-	}
-	return db, auth.NewStore(db.Gorm()), nil
-}
-
-func mapCLIAuthError(err error, fallback string) error {
-	var valErr *auth.ValidationError
-	switch {
-	case errors.As(err, &valErr):
-		return valErr
-	case errors.Is(err, auth.ErrUsernameExists),
-		errors.Is(err, auth.ErrUserNotFound),
-		errors.Is(err, auth.ErrAdminProtected),
-		errors.Is(err, auth.ErrAdminExists):
-		return err
-	default:
-		return errors.New(fallback)
-	}
-}
-
 func newUserCreateCommand() *cobra.Command {
 	var username string
 	var passwordFile string
 	var forceChange bool
 
-	cmd := &cobra.Command{
-		Use:   "create",
-		Short: "从本地密码文件创建普通家庭用户账号",
-		Args: func(_ *cobra.Command, args []string) error {
-			if len(args) != 0 {
-				return errors.New(userCreateUsage)
-			}
-			return nil
-		},
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			if username == "" || passwordFile == "" {
-				return errors.New(userCreateUsage)
-			}
-			return runUserCreate(cmd.Context(), cmd.OutOrStdout(), username, passwordFile, forceChange)
-		},
-	}
-	cmd.SetFlagErrorFunc(func(_ *cobra.Command, _ error) error {
-		return errors.New(userCreateUsage)
+	cmd := newLeafCommand("create", "从本地密码文件创建普通家庭用户账号", userCreateUsage, func(cmd *cobra.Command) error {
+		if username == "" || passwordFile == "" {
+			return errors.New(userCreateUsage)
+		}
+		return runUserCreate(cmd.Context(), cmd.OutOrStdout(), username, passwordFile, forceChange)
 	})
 	cmd.Flags().StringVar(&username, "username", "", "用户登录名（1-128 字符）")
 	cmd.Flags().StringVar(&passwordFile, "password-file", "", "包含初始密码的本地文件路径")
@@ -100,50 +59,32 @@ func runUserCreate(ctx context.Context, out io.Writer, username, passwordFile st
 	if err != nil {
 		return err
 	}
-	db, store, err := openCLIAuthStore()
-	if err != nil {
+	var created *auth.UserSummary
+	if err := withCLIAuthStore("创建用户失败", func(store *auth.Store) error {
+		var createErr error
+		created, createErr = store.CreateUser(ctx, username, password, forceChange)
+		return createErr
+	}); err != nil {
 		return err
-	}
-	defer func() { _ = db.Close() }()
-
-	created, err := store.CreateUser(ctx, username, password, forceChange)
-	if err != nil {
-		return mapCLIAuthError(err, "创建用户失败")
 	}
 	_, _ = fmt.Fprintf(out, "用户创建成功：%s (id=%d, role=%s)\n", created.Username, created.ID, created.Role)
 	return nil
 }
 
 func newUserListCommand() *cobra.Command {
-	cmd := &cobra.Command{
-		Use:   "list",
-		Short: "列出全部用户的非敏感账号元数据",
-		Args: func(_ *cobra.Command, args []string) error {
-			if len(args) != 0 {
-				return errors.New(userListUsage)
-			}
-			return nil
-		},
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			return runUserList(cmd.Context(), cmd.OutOrStdout())
-		},
-	}
-	cmd.SetFlagErrorFunc(func(_ *cobra.Command, _ error) error {
-		return errors.New(userListUsage)
+	return newLeafCommand("list", "列出全部用户的非敏感账号元数据", userListUsage, func(cmd *cobra.Command) error {
+		return runUserList(cmd.Context(), cmd.OutOrStdout())
 	})
-	return cmd
 }
 
 func runUserList(ctx context.Context, out io.Writer) error {
-	db, store, err := openCLIAuthStore()
-	if err != nil {
+	var users []auth.UserSummary
+	if err := withCLIAuthStore("查询用户列表失败", func(store *auth.Store) error {
+		var listErr error
+		users, listErr = store.ListUsers(ctx)
+		return listErr
+	}); err != nil {
 		return err
-	}
-	defer func() { _ = db.Close() }()
-
-	users, err := store.ListUsers(ctx)
-	if err != nil {
-		return errors.New("查询用户列表失败")
 	}
 
 	w := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
@@ -160,24 +101,11 @@ func newUserResetPasswordCommand() *cobra.Command {
 	var passwordFile string
 	var forceChange bool
 
-	cmd := &cobra.Command{
-		Use:   "reset-password",
-		Short: "从本地密码文件重置指定用户（含唯一管理员）密码并吊销其全部会话",
-		Args: func(_ *cobra.Command, args []string) error {
-			if len(args) != 0 {
-				return errors.New(userResetUsage)
-			}
-			return nil
-		},
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			if username == "" || passwordFile == "" {
-				return errors.New(userResetUsage)
-			}
-			return runUserResetPassword(cmd.Context(), cmd.OutOrStdout(), username, passwordFile, forceChange)
-		},
-	}
-	cmd.SetFlagErrorFunc(func(_ *cobra.Command, _ error) error {
-		return errors.New(userResetUsage)
+	cmd := newLeafCommand("reset-password", "从本地密码文件重置指定用户（含唯一管理员）密码并吊销其全部会话", userResetUsage, func(cmd *cobra.Command) error {
+		if username == "" || passwordFile == "" {
+			return errors.New(userResetUsage)
+		}
+		return runUserResetPassword(cmd.Context(), cmd.OutOrStdout(), username, passwordFile, forceChange)
 	})
 	cmd.Flags().StringVar(&username, "username", "", "目标用户名")
 	cmd.Flags().StringVar(&passwordFile, "password-file", "", "包含新密码的本地文件路径")
@@ -193,15 +121,13 @@ func runUserResetPassword(ctx context.Context, out io.Writer, username, password
 	if err != nil {
 		return err
 	}
-	db, store, err := openCLIAuthStore()
-	if err != nil {
+	var updated *auth.UserSummary
+	if err := withCLIAuthStore("重置密码失败", func(store *auth.Store) error {
+		var resetErr error
+		updated, resetErr = store.ResetUserPasswordByUsername(ctx, username, password, forceChange)
+		return resetErr
+	}); err != nil {
 		return err
-	}
-	defer func() { _ = db.Close() }()
-
-	updated, err := store.ResetUserPasswordByUsername(ctx, username, password, forceChange)
-	if err != nil {
-		return mapCLIAuthError(err, "重置密码失败")
 	}
 	_, _ = fmt.Fprintf(out, "密码已重置并吊销全部会话：%s\n", updated.Username)
 	return nil
@@ -218,24 +144,11 @@ func newUserSetDisabledCommand(disable bool) *cobra.Command {
 		usage = userDisableUse
 	}
 
-	cmd := &cobra.Command{
-		Use:   use,
-		Short: short,
-		Args: func(_ *cobra.Command, args []string) error {
-			if len(args) != 0 {
-				return errors.New(usage)
-			}
-			return nil
-		},
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			if username == "" {
-				return errors.New(usage)
-			}
-			return runUserSetDisabled(cmd.Context(), cmd.OutOrStdout(), username, disable)
-		},
-	}
-	cmd.SetFlagErrorFunc(func(_ *cobra.Command, _ error) error {
-		return errors.New(usage)
+	cmd := newLeafCommand(use, short, usage, func(cmd *cobra.Command) error {
+		if username == "" {
+			return errors.New(usage)
+		}
+		return runUserSetDisabled(cmd.Context(), cmd.OutOrStdout(), username, disable)
 	})
 	cmd.Flags().StringVar(&username, "username", "", "目标用户名")
 	return cmd
@@ -245,18 +158,17 @@ func runUserSetDisabled(ctx context.Context, out io.Writer, username string, dis
 	if err := auth.ValidateUsername(username); err != nil {
 		return err
 	}
-	db, store, err := openCLIAuthStore()
-	if err != nil {
-		return err
+	fallbackMsg := "启用用户失败"
+	if disable {
+		fallbackMsg = "停用用户失败"
 	}
-	defer func() { _ = db.Close() }()
-
-	updated, err := store.SetUserDisabledByUsername(ctx, username, disable)
-	if err != nil {
-		if disable {
-			return mapCLIAuthError(err, "停用用户失败")
-		}
-		return mapCLIAuthError(err, "启用用户失败")
+	var updated *auth.UserSummary
+	if err := withCLIAuthStore(fallbackMsg, func(store *auth.Store) error {
+		var toggleErr error
+		updated, toggleErr = store.SetUserDisabledByUsername(ctx, username, disable)
+		return toggleErr
+	}); err != nil {
+		return err
 	}
 	if disable {
 		_, _ = fmt.Fprintf(out, "用户已停用并吊销全部会话：%s\n", updated.Username)

@@ -1,26 +1,20 @@
 import { createFileRoute } from '@tanstack/react-router';
 import { AlertCircle, PlusIcon, RotateCw, Syringe } from 'lucide-react';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { ListPageCard } from '@/components/list-page-card';
 import { Button } from '@/components/ui/button';
 import { QuickChip } from '@/components/ui/choice-controls';
 import { Skeleton } from '@/components/ui/skeleton';
-import { toast } from '@/components/ui/toast';
 import { VaccineBatchDrawer } from '@/components/vaccines/vaccine-batch-drawer';
 import { VaccineCatalogDrawer } from '@/components/vaccines/vaccine-catalog-drawer';
-import {
-  type BatchDrawerIntent,
-  type BirthConfirmItem,
-  validateAndBuildBirthConfirmRequests,
-} from '@/components/vaccines/vaccine-codec';
+import type { BatchDrawerIntent } from '@/components/vaccines/vaccine-codec';
 import { VaccineDetailDrawer } from '@/components/vaccines/vaccine-detail-drawer';
 import { VaccineOverview } from '@/components/vaccines/vaccine-overview';
 import { VaccineTimeline } from '@/components/vaccines/vaccine-timeline';
 import { useActiveBaby } from '@/lib/baby';
 import {
+  countVaccineFilters,
   filterVaccineDoses,
-  useUpdateDefaultClinicMutation,
-  useUpdateVaccineDoseMutation,
   useVaccinesOverviewQuery,
   type VaccineCategoryFilter,
   type VaccineDose,
@@ -46,34 +40,18 @@ const CATEGORY_FILTER_OPTIONS: ReadonlyArray<{ value: VaccineCategoryFilter; lab
 ];
 
 function VaccinesPage() {
-  const { activeBaby, activeBabyId } = useActiveBaby();
+  const { activeBaby } = useActiveBaby();
   const overviewQuery = useVaccinesOverviewQuery();
-  const updateDoseMutation = useUpdateVaccineDoseMutation();
-  const updateDefaultClinicMutation = useUpdateDefaultClinicMutation();
 
   const [statusFilter, setStatusFilter] = useState<VaccineStatusFilter>('all');
   const [categoryFilter, setCategoryFilter] = useState<VaccineCategoryFilter>('all');
-  const [birthConfirmDismissed, setBirthConfirmDismissed] = useState(false);
 
   const [selectedDoseId, setSelectedDoseId] = useState<number | null>(null);
   const [detailOpen, setDetailOpen] = useState(false);
   const [catalogOpen, setCatalogOpen] = useState(false);
   const [batchIntent, setBatchIntent] = useState<BatchDrawerIntent | null>(null);
   const [batchOpen, setBatchOpen] = useState(false);
-  const [confirmingBirth, setConfirmingBirth] = useState(false);
-  // 同步防重入锁：防止产院疫苗一键确认按钮在禁用态生效前被连续点击发出重复请求。
-  const birthConfirmLockRef = useRef(false);
   const timelineAnchorRef = useRef<HTMLDivElement>(null);
-
-  // 切换宝宝时重置页面内打开的抽屉与选中剂次，防止前一个宝宝的剂次弹窗残留。
-  useEffect(() => {
-    setSelectedDoseId(null);
-    setDetailOpen(false);
-    setCatalogOpen(false);
-    setBatchIntent(null);
-    setBatchOpen(false);
-    setBirthConfirmDismissed(false);
-  }, [activeBabyId]);
 
   function jumpToFilteredTimeline(nextStatus: VaccineStatusFilter) {
     setStatusFilter(nextStatus);
@@ -82,7 +60,6 @@ function VaccinesPage() {
   }
 
   const overview = overviewQuery.data;
-  const baby = activeBaby;
 
   const selectedDose: VaccineDose | null = useMemo(() => {
     if (!overview || selectedDoseId === null) return null;
@@ -94,26 +71,15 @@ function VaccinesPage() {
     return filterVaccineDoses(overview.doses, statusFilter, categoryFilter);
   }, [overview, statusFilter, categoryFilter]);
 
-  // 交叉统计各筛选维度命中剂次，点击前即可直观看到目标分组数量。
-  const statusCounts = useMemo(() => {
-    if (!overview) return {} as Record<VaccineStatusFilter, number>;
-    return {
-      all: filterVaccineDoses(overview.doses, 'all', categoryFilter).length,
-      attention: filterVaccineDoses(overview.doses, 'attention', categoryFilter).length,
-      scheduled: filterVaccineDoses(overview.doses, 'scheduled', categoryFilter).length,
-      pending: filterVaccineDoses(overview.doses, 'pending', categoryFilter).length,
-      completed: filterVaccineDoses(overview.doses, 'completed', categoryFilter).length,
-    };
-  }, [overview, categoryFilter]);
-
-  const categoryCounts = useMemo(() => {
-    if (!overview) return {} as Record<VaccineCategoryFilter, number>;
-    return {
-      all: filterVaccineDoses(overview.doses, statusFilter, 'all').length,
-      nip: filterVaccineDoses(overview.doses, statusFilter, 'nip').length,
-      optional: filterVaccineDoses(overview.doses, statusFilter, 'optional').length,
-    };
-  }, [overview, statusFilter]);
+  const { statusCounts, categoryCounts } = useMemo(() => {
+    if (!overview) {
+      return {
+        statusCounts: {} as Record<VaccineStatusFilter, number>,
+        categoryCounts: {} as Record<VaccineCategoryFilter, number>,
+      };
+    }
+    return countVaccineFilters(overview.doses, statusFilter, categoryFilter);
+  }, [overview, statusFilter, categoryFilter]);
 
   const hasActiveFilter = statusFilter !== 'all' || categoryFilter !== 'all';
 
@@ -131,42 +97,6 @@ function VaccinesPage() {
   ) {
     setBatchIntent({ action, doseIds, stageLabel, defaultDate, defaultClinic });
     setBatchOpen(true);
-  }
-
-  async function handleSaveDefaultClinic(clinicName: string): Promise<boolean> {
-    try {
-      const res = await updateDefaultClinicMutation.mutateAsync(clinicName);
-      toast.success(res.default_clinic_name ? `已将「${res.default_clinic_name}」设为常去门诊` : '已清除常去接种门诊');
-      return true;
-    } catch (cause) {
-      toast.error(cause instanceof Error ? cause.message : '保存失败，请稍后重试');
-      return false;
-    }
-  }
-
-  async function handleConfirmBirthDoses(items: readonly BirthConfirmItem[]) {
-    if (birthConfirmLockRef.current || !overview || items.length === 0) {
-      return;
-    }
-    const result = validateAndBuildBirthConfirmRequests(items, overview.birth_date, overview.today);
-    if (!result.ok) {
-      toast.error(result.error);
-      return;
-    }
-    birthConfirmLockRef.current = true;
-    setConfirmingBirth(true);
-    try {
-      // 产院乙肝第 1 剂（常为出生当天）与卡介苗（常为出生次日）可能接种日期不同，逐剂按各自确认日期落库。
-      for (const req of result.requests) {
-        await updateDoseMutation.mutateAsync(req);
-      }
-      toast.success(`已确认 ${items.length} 剂产院疫苗记录`);
-    } catch (cause) {
-      toast.error(cause instanceof Error ? cause.message : '确认失败，请稍后重试');
-    } finally {
-      birthConfirmLockRef.current = false;
-      setConfirmingBirth(false);
-    }
   }
 
   return (
@@ -204,13 +134,7 @@ function VaccinesPage() {
         <>
           <VaccineOverview
             overview={overview}
-            babyNickname={baby?.nickname}
-            birthConfirmDismissed={birthConfirmDismissed}
-            confirmingBirth={confirmingBirth}
-            savingDefaultClinic={updateDefaultClinicMutation.isPending}
-            onConfirmBirthDoses={(items) => void handleConfirmBirthDoses(items)}
-            onDismissBirthConfirm={() => setBirthConfirmDismissed(true)}
-            onSaveDefaultClinic={handleSaveDefaultClinic}
+            babyNickname={activeBaby?.nickname}
             onOpenDose={openDoseDetail}
             onOpenBatchScheduleFocus={(doseIds, label, defaultDate) =>
               openBatchDrawer('schedule', doseIds, label, defaultDate)

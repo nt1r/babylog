@@ -3,8 +3,10 @@ package records
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -42,23 +44,37 @@ var (
 	healthSubtypes  = []string{HealthSubtypeTemperature, HealthSubtypeMedicine, HealthSubtypeGrowth, HealthSubtypeTeeth}
 )
 
-func normalizeFilter(f ListFilter) ListFilter {
-	if f.Loc == nil {
-		f.Loc, _ = timeutil.LoadLocation("")
+// resolvedListFilter 封装已通过校验与默认值补齐的列表查询上下文。
+type resolvedListFilter struct {
+	loc      *time.Location
+	limit    int
+	offset   int
+	subtypes []string
+	startUTC string
+	endUTC   string
+	hasRange bool
+}
+
+func parseListPagination(limitRaw, offsetRaw string) (int, int, error) {
+	limit := defaultListLimit
+	if raw := strings.TrimSpace(limitRaw); raw != "" {
+		parsed, err := strconv.Atoi(raw)
+		if err != nil || parsed <= 0 || parsed > maxListLimit {
+			return 0, 0, &ValidationError{Message: fmt.Sprintf("分页大小应在 1 至 %d 之间", maxListLimit)}
+		}
+		limit = parsed
 	}
-	if f.Limit <= 0 {
-		f.Limit = DefaultListLimit
+
+	offset := 0
+	if raw := strings.TrimSpace(offsetRaw); raw != "" {
+		parsed, err := strconv.Atoi(raw)
+		if err != nil || parsed < 0 {
+			return 0, 0, &ValidationError{Message: "分页偏移量不能为负数"}
+		}
+		offset = parsed
 	}
-	if f.Limit > MaxListLimit {
-		f.Limit = MaxListLimit
-	}
-	if f.Offset < 0 {
-		f.Offset = 0
-	}
-	if f.Range == "" {
-		f.Range = "all"
-	}
-	return f
+
+	return limit, offset, nil
 }
 
 // parseSubtypeFilters 解析列表查询的子类型筛选参数。
@@ -221,31 +237,42 @@ func updateRecord[T any](s *Store, ctx context.Context, babyID, id int64, cols [
 	return &rec, nil
 }
 
-// prepareListFilter 统一归一化分页参数、校验子类型筛选并解析时间范围对应的 UTC 边界，
-// 依次返回归一化后的 ListFilter、子类型切片、起止 UTC 边界、是否启用范围筛选及校验错误。
-func (s *Store) prepareListFilter(f ListFilter, allowedSubtypes []string, allowMulti bool, invalidMsg string) (ListFilter, []string, string, string, bool, error) {
-	f = normalizeFilter(f)
+// prepareListFilter 统一校验分页参数、子类型筛选与时间范围对应的 UTC 边界，返回归一化后的查询上下文。
+func (s *Store) prepareListFilter(f ListFilter, allowedSubtypes []string, allowMulti bool, invalidMsg string) (resolvedListFilter, error) {
+	loc := timeutil.OrDefaultLocation(f.Loc)
+	limit, offset, err := parseListPagination(f.LimitRaw, f.OffsetRaw)
+	if err != nil {
+		return resolvedListFilter{}, err
+	}
 	subtypes, err := parseSubtypeFilters(f.Subtype, allowedSubtypes, allowMulti, invalidMsg)
 	if err != nil {
-		return f, nil, "", "", false, err
+		return resolvedListFilter{}, err
 	}
-	startUTC, endUTC, hasRange, err := s.rangeBoundsUTC(f.Range, f.Loc)
+	startUTC, endUTC, hasRange, err := s.rangeBoundsUTC(strings.TrimSpace(f.Range), loc)
 	if err != nil {
-		return f, nil, "", "", false, err
+		return resolvedListFilter{}, err
 	}
-	return f, subtypes, startUTC, endUTC, hasRange, nil
+	return resolvedListFilter{
+		loc:      loc,
+		limit:    limit,
+		offset:   offset,
+		subtypes: subtypes,
+		startUTC: startUTC,
+		endUTC:   endUTC,
+		hasRange: hasRange,
+	}, nil
 }
 
 // queryPage 统一执行筛选计数与分页切片查询，返回当前页记录列表与满足条件的总条数。
-func queryPage[T any](s *Store, ctx context.Context, babyID int64, f ListFilter, subtypes []string, startUTC, endUTC string, hasRange, overlap bool, orderBy string) ([]T, int64, error) {
+func queryPage[T any](s *Store, ctx context.Context, babyID int64, rf resolvedListFilter, overlap bool, orderBy string) ([]T, int64, error) {
 	var model T
 	base := s.db.WithContext(ctx).Model(&model).Where("baby_id = ?", babyID)
-	base = applySubtypeFilter(base, subtypes)
-	if hasRange {
+	base = applySubtypeFilter(base, rf.subtypes)
+	if rf.hasRange {
 		if overlap {
-			base = base.Where("ended_at > ? AND started_at < ?", startUTC, endUTC)
+			base = base.Where("ended_at > ? AND started_at < ?", rf.startUTC, rf.endUTC)
 		} else {
-			base = base.Where("recorded_at >= ? AND recorded_at < ?", startUTC, endUTC)
+			base = base.Where("recorded_at >= ? AND recorded_at < ?", rf.startUTC, rf.endUTC)
 		}
 	}
 
@@ -256,10 +283,10 @@ func queryPage[T any](s *Store, ctx context.Context, babyID int64, f ListFilter,
 
 	// 使用 make([]T, 0) 而非 nil 切片，确保空结果经 JSON 序列化后返回 `[]` 而非 `null`。
 	items := make([]T, 0)
-	if total == 0 || int64(f.Offset) >= total {
+	if total == 0 || int64(rf.offset) >= total {
 		return items, total, nil
 	}
-	if err := base.Order(orderBy).Limit(f.Limit).Offset(f.Offset).Find(&items).Error; err != nil {
+	if err := base.Order(orderBy).Limit(rf.limit).Offset(rf.offset).Find(&items).Error; err != nil {
 		return nil, 0, err
 	}
 	return items, total, nil
@@ -279,13 +306,13 @@ type pointListSpec[T any, S any] struct {
 // 先查当前分页，再按涉及的本地自然日合并区间反查全天记录聚合小计，
 // 保证每日小计不受分页边界截断影响，同时避免稀疏跨月场景全表扫描。
 func listPointRecords[T any, S any](s *Store, ctx context.Context, babyID int64, f ListFilter, spec pointListSpec[T, S]) (*ListResult[T, S], error) {
-	f, subtypes, startUTC, endUTC, hasRange, err := s.prepareListFilter(f, spec.allowedSubtypes, spec.allowMulti, spec.invalidMsg)
+	rf, err := s.prepareListFilter(f, spec.allowedSubtypes, spec.allowMulti, spec.invalidMsg)
 	if err != nil {
 		return nil, err
 	}
 
 	// 1. 拉取当前分页记录。
-	items, total, err := queryPage[T](s, ctx, babyID, f, subtypes, startUTC, endUTC, hasRange, false, "recorded_at DESC, id DESC")
+	items, total, err := queryPage[T](s, ctx, babyID, rf, false, "recorded_at DESC, id DESC")
 	if err != nil {
 		return nil, err
 	}
@@ -294,20 +321,20 @@ func listPointRecords[T any, S any](s *Store, ctx context.Context, babyID int64,
 	dateKeys := make(map[string]struct{})
 	for _, it := range items {
 		if ts, parseErr := timeutil.ParseTimestamp(spec.recordedAt(it)); parseErr == nil {
-			dateKeys[timeutil.LocalDateKey(ts, f.Loc)] = struct{}{}
+			dateKeys[timeutil.LocalDateKey(ts, rf.loc)] = struct{}{}
 		}
 	}
 
 	// 3. 反查这些自然日的全部同条件记录并逐条累加生成完整每日小计。
 	summaries := make(map[string]S, len(dateKeys))
-	if ranges := mergedDateRangesUTC(dateKeys, f.Loc); len(ranges) > 0 {
+	if ranges := mergedDateRangesUTC(dateKeys, rf.loc); len(ranges) > 0 {
 		var model T
 		q := s.db.WithContext(ctx).Model(&model).Where("baby_id = ?", babyID)
 		q = s.applyTimeRanges(q, ranges, false)
 		if spec.summaryOrderBy != "" {
 			q = q.Order(spec.summaryOrderBy)
 		}
-		q = applySubtypeFilter(q, subtypes)
+		q = applySubtypeFilter(q, rf.subtypes)
 		var allForDays []T
 		if err := q.Find(&allForDays).Error; err != nil {
 			return nil, err
@@ -317,7 +344,7 @@ func listPointRecords[T any, S any](s *Store, ctx context.Context, babyID int64,
 			if parseErr != nil {
 				continue
 			}
-			key := timeutil.LocalDateKey(ts, f.Loc)
+			key := timeutil.LocalDateKey(ts, rf.loc)
 			if _, wanted := dateKeys[key]; !wanted {
 				continue
 			}
@@ -331,7 +358,7 @@ func listPointRecords[T any, S any](s *Store, ctx context.Context, babyID int64,
 	return &ListResult[T, S]{
 		Items:          items,
 		Total:          total,
-		HasMore:        int64(f.Offset+len(items)) < total,
+		HasMore:        int64(rf.offset+len(items)) < total,
 		DailySummaries: summaries,
 	}, nil
 }
@@ -365,7 +392,7 @@ func buildFeedingRecord(babyID int64, clean FeedingInput, ts string) FeedingReco
 // CreateFeeding 校验并持久化一条喂养记录，校验不通过返回 [*ValidationError]。
 func (s *Store) CreateFeeding(ctx context.Context, babyID int64, in FeedingInput) (*FeedingRecord, error) {
 	now := s.now()
-	clean, err := ValidateFeeding(in, now)
+	clean, err := validateFeeding(in, now)
 	if err != nil {
 		return nil, err
 	}
@@ -380,7 +407,7 @@ func (s *Store) CreateFeeding(ctx context.Context, babyID int64, in FeedingInput
 // 校验失败返回 [*ValidationError]，记录不存在或不属于当前宝宝返回 [ErrNotFound]。
 func (s *Store) UpdateFeeding(ctx context.Context, babyID, id int64, in FeedingInput) (*FeedingRecord, error) {
 	now := s.now()
-	clean, err := ValidateFeeding(in, now)
+	clean, err := validateFeeding(in, now)
 	if err != nil {
 		return nil, err
 	}
@@ -423,7 +450,7 @@ var sleepUpdateCols = []string{
 // CreateSleep 校验并持久化一条睡眠记录（自动计算时长），校验不通过返回 [*ValidationError]。
 func (s *Store) CreateSleep(ctx context.Context, babyID int64, in SleepInput) (*SleepRecord, error) {
 	now := s.now()
-	clean, durationMin, err := ValidateSleep(in, now)
+	clean, durationMin, err := validateSleep(in, now)
 	if err != nil {
 		return nil, err
 	}
@@ -448,7 +475,7 @@ func (s *Store) CreateSleep(ctx context.Context, babyID int64, in SleepInput) (*
 // 校验失败返回 [*ValidationError]，未命中时返回 [ErrNotFound]。
 func (s *Store) UpdateSleep(ctx context.Context, babyID, id int64, in SleepInput) (*SleepRecord, error) {
 	now := s.now()
-	clean, durationMin, err := ValidateSleep(in, now)
+	clean, durationMin, err := validateSleep(in, now)
 	if err != nil {
 		return nil, err
 	}
@@ -470,12 +497,12 @@ func (s *Store) DeleteSleep(ctx context.Context, babyID, id int64) error {
 // ListSleep 返回与目标本地日期范围有交集的睡眠记录，并按自然日边界切分每日小计。
 // 跨夜睡眠会将覆盖到的所有本地自然日均纳入小计键，保证入睡日分组与醒来日统计均准确无漏。
 func (s *Store) ListSleep(ctx context.Context, babyID int64, f ListFilter) (*ListResult[SleepRecord, SleepDailySummary], error) {
-	f, subtypes, startUTC, endUTC, hasRange, err := s.prepareListFilter(f, sleepSubtypes, false, "睡眠子类型筛选参数无效")
+	rf, err := s.prepareListFilter(f, sleepSubtypes, false, "睡眠子类型筛选参数无效")
 	if err != nil {
 		return nil, err
 	}
 
-	items, total, err := queryPage[SleepRecord](s, ctx, babyID, f, subtypes, startUTC, endUTC, hasRange, true, "started_at DESC, id DESC")
+	items, total, err := queryPage[SleepRecord](s, ctx, babyID, rf, true, "started_at DESC, id DESC")
 	if err != nil {
 		return nil, err
 	}
@@ -488,25 +515,25 @@ func (s *Store) ListSleep(ctx context.Context, babyID int64, f ListFilter) (*Lis
 		}
 		// 始终保留入睡日键：即便跨夜睡眠在零点前不足 30 秒（四舍五入为 0 分钟），
 		// 前端仍按 started_at 归组查询入睡日小计，不可遗漏该日其余睡眠记录的统计。
-		dateKeys[timeutil.LocalDateKey(st, f.Loc)] = struct{}{}
+		dateKeys[timeutil.LocalDateKey(st, rf.loc)] = struct{}{}
 		if et, err2 := timeutil.ParseTimestamp(it.EndedAt); err2 == nil {
-			for key := range timeutil.SplitIntervalMinutesByLocalDay(st, et, f.Loc) {
+			for key := range timeutil.SplitIntervalMinutesByLocalDay(st, et, rf.loc) {
 				dateKeys[key] = struct{}{}
 			}
 		}
 	}
 
 	var summaries map[string]SleepDailySummary
-	if ranges := mergedDateRangesUTC(dateKeys, f.Loc); len(ranges) > 0 {
+	if ranges := mergedDateRangesUTC(dateKeys, rf.loc); len(ranges) > 0 {
 		q := s.db.WithContext(ctx).Model(&SleepRecord{}).Where("baby_id = ?", babyID)
 		q = s.applyTimeRanges(q, ranges, true)
-		q = applySubtypeFilter(q, subtypes)
+		q = applySubtypeFilter(q, rf.subtypes)
 		var allForDays []SleepRecord
 		if err := q.Find(&allForDays).Error; err != nil {
 			return nil, err
 		}
 		// 跨夜睡眠按自然日边界切分分钟数，与首页看板共享单一汇总口径。
-		summaries = accumulateSleepByLocalDay(allForDays, f.Loc, dateKeys)
+		summaries = accumulateSleepByLocalDay(allForDays, rf.loc, dateKeys)
 	} else {
 		// 空结果仍返回非 nil 空 map，保证 JSON 序列化为 `{}` 而非 `null`。
 		summaries = make(map[string]SleepDailySummary)
@@ -515,7 +542,7 @@ func (s *Store) ListSleep(ctx context.Context, babyID int64, f ListFilter) (*Lis
 	return &ListResult[SleepRecord, SleepDailySummary]{
 		Items:          items,
 		Total:          total,
-		HasMore:        int64(f.Offset+len(items)) < total,
+		HasMore:        int64(rf.offset+len(items)) < total,
 		DailySummaries: summaries,
 	}, nil
 }
@@ -546,7 +573,7 @@ func buildCareRecord(babyID int64, clean CareInput, ts string) CareRecord {
 // CreateCare 校验并持久化一条日常护理记录，校验不通过返回 [*ValidationError]。
 func (s *Store) CreateCare(ctx context.Context, babyID int64, in CareInput) (*CareRecord, error) {
 	now := s.now()
-	clean, err := ValidateCare(in, now)
+	clean, err := validateCare(in, now)
 	if err != nil {
 		return nil, err
 	}
@@ -564,7 +591,7 @@ func (s *Store) BatchCreate(ctx context.Context, babyID int64, in BatchCreateInp
 		return nil, &ValidationError{Message: "无效的宝宝编号"}
 	}
 	now := s.now()
-	clean, err := ValidateBatchCreate(in, now)
+	clean, err := validateBatchCreate(in, now)
 	if err != nil {
 		return nil, err
 	}
@@ -603,7 +630,7 @@ func (s *Store) BatchCreate(ctx context.Context, babyID int64, in BatchCreateInp
 // 校验失败返回 [*ValidationError]，未命中时返回 [ErrNotFound]。
 func (s *Store) UpdateCare(ctx context.Context, babyID, id int64, in CareInput) (*CareRecord, error) {
 	now := s.now()
-	clean, err := ValidateCare(in, now)
+	clean, err := validateCare(in, now)
 	if err != nil {
 		return nil, err
 	}
@@ -645,7 +672,7 @@ var healthUpdateCols = []string{
 // CreateHealth 校验并持久化一条健康或生长记录，校验不通过返回 [*ValidationError]。
 func (s *Store) CreateHealth(ctx context.Context, babyID int64, in HealthInput) (*HealthRecord, error) {
 	now := s.now()
-	clean, err := ValidateHealth(in, now)
+	clean, err := validateHealth(in, now)
 	if err != nil {
 		return nil, err
 	}
@@ -675,7 +702,7 @@ func (s *Store) CreateHealth(ctx context.Context, babyID int64, in HealthInput) 
 // 校验失败返回 [*ValidationError]，未命中时返回 [ErrNotFound]。
 func (s *Store) UpdateHealth(ctx context.Context, babyID, id int64, in HealthInput) (*HealthRecord, error) {
 	now := s.now()
-	clean, err := ValidateHealth(in, now)
+	clean, err := validateHealth(in, now)
 	if err != nil {
 		return nil, err
 	}

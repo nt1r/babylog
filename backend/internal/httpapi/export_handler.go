@@ -1,7 +1,6 @@
 package httpapi
 
 import (
-	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -28,11 +27,7 @@ func newExportHandler(svc *export.Service, logger *slog.Logger) *exportHandler {
 
 // exportXLSX 处理 GET /api/babies/:babyId/export/xlsx，按指定时区、日期范围与分类返回标准 .xlsx 附件。
 func (h *exportHandler) exportXLSX(c *gin.Context) {
-	profile, ok := mustBabyProfile(c)
-	if !ok {
-		return
-	}
-	loc, ok := parseTimezoneQuery(c)
+	profile, loc, ok := parseBabyTimezoneContext(c)
 	if !ok {
 		return
 	}
@@ -49,13 +44,7 @@ func (h *exportHandler) exportXLSX(c *gin.Context) {
 		Loc:                loc,
 	})
 	if err != nil {
-		var ve *export.ValidationError
-		if errors.As(err, &ve) {
-			c.JSON(http.StatusBadRequest, gin.H{"error": ve.Message})
-			return
-		}
-		h.logger.Error("exportXLSX failed", "error", err)
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "服务器暂时无法处理请求"})
+		writeAPIError(c, h.logger, "exportXLSX", err)
 		return
 	}
 

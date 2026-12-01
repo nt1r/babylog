@@ -4,7 +4,10 @@ package dashboard
 
 import (
 	"context"
+	"fmt"
 	"math"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/nt1r/babylog/backend/internal/records"
@@ -12,13 +15,36 @@ import (
 )
 
 const (
-	// DefaultTrendDays 为趋势接口未传天数参数时的默认回溯天数。
-	DefaultTrendDays = 7
-	// MinTrendDays 为趋势查询允许的最小回溯天数。
-	MinTrendDays = 1
-	// MaxTrendDays 为趋势查询允许的最大回溯天数。
-	MaxTrendDays = 90
+	// defaultTrendDays 为趋势接口未传天数参数时的默认回溯天数。
+	defaultTrendDays = 7
+	// minTrendDays 为趋势查询允许的最小回溯天数。
+	minTrendDays = 1
+	// maxTrendDays 为趋势查询允许的最大回溯天数。
+	maxTrendDays = 90
 )
+
+// ValidationError 表示看板查询参数不合法，映射为 HTTP 400 中文错误提示。
+type ValidationError struct {
+	Message string
+}
+
+// Error 实现内置 error 接口，返回可直接展示给家长的中文校验消息。
+func (e *ValidationError) Error() string { return e.Message }
+
+// parseTrendDays 解析并校验趋势回溯天数参数；空串回退至 [defaultTrendDays]，越界或非整数返回 [*ValidationError]。
+func parseTrendDays(daysRaw string) (int, error) {
+	trimmed := strings.TrimSpace(daysRaw)
+	if trimmed == "" {
+		return defaultTrendDays, nil
+	}
+	parsed, err := strconv.Atoi(trimmed)
+	if err != nil || parsed < minTrendDays || parsed > maxTrendDays {
+		return 0, &ValidationError{
+			Message: fmt.Sprintf("趋势天数应在 %d 至 %d 之间", minTrendDays, maxTrendDays),
+		}
+	}
+	return parsed, nil
+}
 
 // daySlots 定义全天照护节律柱状图的 5 个有序中文时段标签（`[...]` 表示由编译器推导固定长度数组）。
 var daySlots = [...]string{"清晨", "上午", "下午", "傍晚", "夜间"}
@@ -202,9 +228,7 @@ func daySlotLabel(t time.Time, loc *time.Location) string {
 // GetSummary 按指定本地时区聚合今日 5 维概览（喂养、睡眠、健康观察、生长发育与护理）及距上次照护时间戳。
 // 可选 [BirthBaseline] 来自宝宝档案（出生日期及出生体重/身高），在尚无手动测量记录时独立兜底填充。
 func (s *Service) GetSummary(ctx context.Context, babyID int64, loc *time.Location, baseline *BirthBaseline) (*SummaryResponse, error) {
-	if loc == nil {
-		loc, _ = timeutil.LoadLocation("")
-	}
+	loc = timeutil.OrDefaultLocation(loc)
 	now := s.now()
 	dayStart, dayEnd := timeutil.LocalDayBounds(now, loc)
 	todayKey := dayStart.Format(timeutil.DateLayout)
@@ -280,17 +304,14 @@ func (s *Service) GetSummary(ctx context.Context, babyID int64, loc *time.Locati
 	return resp, nil
 }
 
-// GetTrends 按本地时区返回连续 days 天的多维每日趋势（空日补 0）、5 时段照护频次分布及周期洞察摘要。
-func (s *Service) GetTrends(ctx context.Context, babyID int64, days int, loc *time.Location) (*TrendsResponse, error) {
-	if loc == nil {
-		loc, _ = timeutil.LoadLocation("")
+// GetTrends 校验回溯天数并按本地时区返回连续多维每日趋势（空日补 0）、5 时段照护频次分布及周期洞察摘要。
+// daysRaw 为空串时默认取 7 天，非整数或超出 [1, 90] 范围时返回 [*ValidationError]。
+func (s *Service) GetTrends(ctx context.Context, babyID int64, daysRaw string, loc *time.Location) (*TrendsResponse, error) {
+	days, err := parseTrendDays(daysRaw)
+	if err != nil {
+		return nil, err
 	}
-	if days < MinTrendDays {
-		days = DefaultTrendDays
-	}
-	if days > MaxTrendDays {
-		days = MaxTrendDays
-	}
+	loc = timeutil.OrDefaultLocation(loc)
 
 	now := s.now()
 	todayStart, todayEnd := timeutil.LocalDayBounds(now, loc)

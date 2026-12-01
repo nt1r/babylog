@@ -2,7 +2,6 @@ package httpapi
 
 import (
 	"context"
-	"errors"
 	"log/slog"
 	"net/http"
 
@@ -23,23 +22,6 @@ func newRecordsHandler(recordStore *records.Store, logger *slog.Logger) *records
 		recordStore: recordStore,
 		logger:      logger,
 	}
-}
-
-// handleRecordErr 将 records 领域错误统一映射为 HTTP 状态码与中文 JSON：
-// errors.As 匹配带自定义消息的 [*records.ValidationError]（400），errors.Is 匹配哨兵错误 [records.ErrNotFound]（404），
-// 其余未预期底层错误仅记录脱敏日志并返回 500。
-func (h *recordsHandler) handleRecordErr(c *gin.Context, op string, err error) {
-	var valErr *records.ValidationError
-	if errors.As(err, &valErr) {
-		c.JSON(http.StatusBadRequest, gin.H{"error": valErr.Error()})
-		return
-	}
-	if errors.Is(err, records.ErrNotFound) {
-		c.JSON(http.StatusNotFound, gin.H{"error": err.Error()})
-		return
-	}
-	h.logger.Error(op+" failed", "error", err)
-	c.JSON(http.StatusInternalServerError, gin.H{"error": "服务器暂时无法处理请求"})
 }
 
 // recordCRUD 是泛型 CRUD 方法集（类型参数 Rec=记录模型、In=写入载荷、Sum=每日小计），
@@ -71,7 +53,7 @@ func registerRecordRoutes[Rec any, In any, Sum any](
 		}
 		res, err := crud.list(c.Request.Context(), babyID, filter)
 		if err != nil {
-			h.handleRecordErr(c, "list"+crud.opPrefix, err)
+			writeAPIError(c, h.logger, "list"+crud.opPrefix, err)
 			return
 		}
 		c.JSON(http.StatusOK, res)
@@ -89,7 +71,7 @@ func registerRecordRoutes[Rec any, In any, Sum any](
 		}
 		rec, err := crud.create(c.Request.Context(), babyID, input)
 		if err != nil {
-			h.handleRecordErr(c, "create"+crud.opPrefix, err)
+			writeAPIError(c, h.logger, "create"+crud.opPrefix, err)
 			return
 		}
 		c.JSON(http.StatusCreated, gin.H{"record": rec})
@@ -111,7 +93,7 @@ func registerRecordRoutes[Rec any, In any, Sum any](
 		}
 		rec, err := crud.update(c.Request.Context(), babyID, id, input)
 		if err != nil {
-			h.handleRecordErr(c, "update"+crud.opPrefix, err)
+			writeAPIError(c, h.logger, "update"+crud.opPrefix, err)
 			return
 		}
 		c.JSON(http.StatusOK, gin.H{"record": rec})
@@ -127,7 +109,7 @@ func registerRecordRoutes[Rec any, In any, Sum any](
 			return
 		}
 		if err := crud.delete(c.Request.Context(), babyID, id); err != nil {
-			h.handleRecordErr(c, "delete"+crud.opPrefix, err)
+			writeAPIError(c, h.logger, "delete"+crud.opPrefix, err)
 			return
 		}
 		c.JSON(http.StatusOK, gin.H{"deleted": true})
@@ -178,7 +160,7 @@ func (h *recordsHandler) getDefaults(c *gin.Context) {
 	}
 	defaults, err := h.recordStore.GetSmartDefaults(c.Request.Context(), babyID)
 	if err != nil {
-		h.handleRecordErr(c, "getDefaults", err)
+		writeAPIError(c, h.logger, "getDefaults", err)
 		return
 	}
 	c.JSON(http.StatusOK, defaults)
@@ -197,7 +179,7 @@ func (h *recordsHandler) batchCreate(c *gin.Context) {
 	}
 	res, err := h.recordStore.BatchCreate(c.Request.Context(), babyID, input)
 	if err != nil {
-		h.handleRecordErr(c, "batchCreateRecords", err)
+		writeAPIError(c, h.logger, "batchCreateRecords", err)
 		return
 	}
 	c.JSON(http.StatusCreated, res)

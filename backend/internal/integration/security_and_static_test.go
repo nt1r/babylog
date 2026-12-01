@@ -104,6 +104,10 @@ func TestAPISecurityGuards(t *testing.T) {
 	client.DoRaw(t, http.MethodPost, "/api/auth/login", "application/json", oversizedLogin).
 		RequireError(t, http.StatusRequestEntityTooLarge, "")
 
+	oversizedAdminPatch := []byte(`{"disabled":true` + strings.Repeat(" ", 20*1024) + `}`)
+	client.DoRaw(t, http.MethodPatch, fmt.Sprintf("/api/admin/users/%d", secUser.ID), "application/json", oversizedAdminPatch).
+		RequireError(t, http.StatusRequestEntityTooLarge, "")
+
 	oversizedRecord, _ := json.Marshal(map[string]any{
 		"subtype":     "formula",
 		"amount_ml":   100,
@@ -143,9 +147,12 @@ func TestAPISecurityGuards(t *testing.T) {
 	for _, raw := range []string{
 		`{invalid`,
 		`["admin","secret"]`,
+		`null`,
 		`{"username":"admin"}`,
 		`{"username":123,"password":"secret"}`,
 		`{"username":"admin","password":null}`,
+		`{"username":"admin","password":"secret","extra":true}`,
+		`{"username":"admin","password":"secret"}{"extra":true}`,
 	} {
 		client.DoRaw(t, http.MethodPost, "/api/auth/login", "application/json", []byte(raw)).
 			RequireError(t, http.StatusBadRequest, "")

@@ -49,15 +49,6 @@ func (s *Store) sampleTime(loc *time.Location) requestTime {
 	}
 }
 
-// resolveLocation 兜底回退至服务端默认时区，避免各入口重复判断 loc == nil。
-func resolveLocation(loc *time.Location) *time.Location {
-	if loc != nil {
-		return loc
-	}
-	fallback, _ := timeutil.LoadLocation("")
-	return fallback
-}
-
 // requireValidProfile 校验调用方传入的宝宝档案非空且含有效主键与出生日期，防止直接调用 Store 时触发空指针解引用。
 func requireValidProfile(profile *baby.Profile) error {
 	if profile == nil || profile.ID <= 0 || profile.BirthDate == "" {
@@ -131,7 +122,7 @@ func (s *Store) GetOverview(ctx context.Context, profile *baby.Profile, loc *tim
 	if err := requireValidProfile(profile); err != nil {
 		return nil, err
 	}
-	loc = resolveLocation(loc)
+	loc = timeutil.OrDefaultLocation(loc)
 	ts := s.sampleTime(loc)
 	if err := s.ensureNIPSeeded(ctx, profile.ID, ts.nowUTC); err != nil {
 		return nil, err
@@ -222,7 +213,7 @@ func (s *Store) AddFromTemplate(ctx context.Context, profile *baby.Profile, loc 
 	if err := requireValidProfile(profile); err != nil {
 		return nil, err
 	}
-	loc = resolveLocation(loc)
+	loc = timeutil.OrDefaultLocation(loc)
 	code := strings.TrimSpace(in.TemplateCode)
 	tpl, ok := lookupTemplate(code)
 	if !ok || tpl.Category != CategoryOptional {
@@ -302,7 +293,7 @@ func (s *Store) CreateCustom(ctx context.Context, profile *baby.Profile, loc *ti
 	if err := requireValidProfile(profile); err != nil {
 		return nil, err
 	}
-	loc = resolveLocation(loc)
+	loc = timeutil.OrDefaultLocation(loc)
 	norm, err := validateCreateInput(in)
 	if err != nil {
 		return nil, err
@@ -344,7 +335,7 @@ func (s *Store) UpdateDose(ctx context.Context, profile *baby.Profile, id int64,
 	if err := requireValidProfile(profile); err != nil {
 		return nil, err
 	}
-	loc = resolveLocation(loc)
+	loc = timeutil.OrDefaultLocation(loc)
 	ts := s.sampleTime(loc)
 	norm, err := validateUpdateInput(in, profile.BirthDate, ts.todayKey)
 	if err != nil {
@@ -388,7 +379,7 @@ func (s *Store) BatchUpdate(ctx context.Context, profile *baby.Profile, loc *tim
 	if err := requireValidProfile(profile); err != nil {
 		return nil, err
 	}
-	loc = resolveLocation(loc)
+	loc = timeutil.OrDefaultLocation(loc)
 	ts := s.sampleTime(loc)
 	norm, err := validateBatchInput(in, profile.BirthDate, ts.todayKey)
 	if err != nil {

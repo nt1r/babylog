@@ -7,27 +7,27 @@ import (
 )
 
 const (
-	// 文本长度、批量上限与列表分页边界（MaxListLimit 与前端列表/生长曲线查询上限对齐）。
+	// 文本长度、批量上限与包内列表分页边界（maxListLimit 与前端列表/生长曲线查询上限对齐）。
 	MaxNoteLength       = 500
 	MaxBatchCreateItems = 20
-	DefaultListLimit    = 20
-	MaxListLimit        = 100
+	defaultListLimit    = 20
+	maxListLimit        = 100
 
-	// 喂养、睡眠与健康体格字段的业务合法区间边界。
-	MinMilkML       = 1
-	MaxMilkML       = 1000
-	MinBreastMin    = 1
-	MaxBreastMin    = 180
-	MinSleepMin     = 1
-	MaxSleepMin     = 24 * 60
-	MinTemperatureC = 34.0
-	MaxTemperatureC = 43.0
-	MinWeightKg     = 0.3
-	MaxWeightKg     = 40.0
-	MinHeightCm     = 20.0
-	MaxHeightCm     = 150.0
-	MinHeadCm       = 20.0
-	MaxHeadCm       = 70.0
+	// 喂养、睡眠与健康体格字段的包内业务合法区间边界。
+	minMilkML       = 1
+	maxMilkML       = 1000
+	minBreastMin    = 1
+	maxBreastMin    = 180
+	minSleepMin     = 1
+	maxSleepMin     = 24 * 60
+	minTemperatureC = 34.0
+	maxTemperatureC = 43.0
+	minWeightKg     = 0.3
+	maxWeightKg     = 40.0
+	minHeightCm     = 20.0
+	maxHeightCm     = 150.0
+	minHeadCm       = 20.0
+	maxHeadCm       = 70.0
 
 	// 无历史记录时智能默认值使用的冷启动初始数值。
 	DefaultStarterMilk      = 90
@@ -266,13 +266,13 @@ type BatchCreateResult struct {
 	Cares    []CareRecord    `json:"cares"`
 }
 
-// ListFilter 表示记录列表查询的筛选与分页参数。
+// ListFilter 表示记录列表查询的原始筛选、时区与分页参数，由 [Store] 统一校验合法区间并补齐默认值。
 type ListFilter struct {
-	Subtype string
-	Range   string // 日期范围枚举：today / 7d / 30d / all
-	Loc     *time.Location
-	Limit   int
-	Offset  int
+	Subtype   string
+	Range     string // 日期范围枚举：today / 7d / 30d / all
+	Loc       *time.Location
+	LimitRaw  string // 分页大小（空串默认 20，合法范围 1..100）
+	OffsetRaw string // 分页偏移量（空串默认 0，合法范围 >= 0）
 }
 
 // ListResult 是 Go 泛型响应结构（类型参数 T 为记录模型，S 为每日小计结构），

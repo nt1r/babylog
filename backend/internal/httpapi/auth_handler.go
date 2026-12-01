@@ -1,19 +1,14 @@
 package httpapi
 
 import (
-	"encoding/json"
 	"errors"
 	"log/slog"
 	"net/http"
-	"unicode/utf8"
 
 	"github.com/gin-gonic/gin"
 
 	"github.com/nt1r/babylog/backend/internal/auth"
 )
-
-// maxAuthBodyBytes 限制认证与账号凭据请求体最大为 16 KiB，防止恶意超大载荷消耗内存。
-const maxAuthBodyBytes = 16 * 1024
 
 type authHandler struct {
 	store        *auth.Store
@@ -44,18 +39,28 @@ func (h *authHandler) getSession(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"user": user})
 }
 
-// login 处理 POST /api/auth/login，完成请求体校验并委托 auth.Store 执行限流、凭据验证与会话轮换。
+// login 处理 POST /api/auth/login，完成强类型严格 JSON 解码并委托 auth.Store 执行长度守卫、限流、凭据验证与会话轮换。
 func (h *authHandler) login(c *gin.Context) {
-	username, password, status, msg := readLoginBody(c)
-	if status != 0 {
+	var input struct {
+		Username *string `json:"username"`
+		Password *string `json:"password"`
+	}
+	if status, msg := decodeJSONBodyLimited(c, maxAuthBodyBytes, "请使用 JSON 格式提交登录信息", "登录信息不是有效的 JSON", &input); status != 0 {
 		c.JSON(status, gin.H{"error": msg})
+		return
+	}
+	if input.Username == nil || input.Password == nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "请输入有效的用户名和密码"})
 		return
 	}
 
 	previousToken, _ := readSessionCookie(c.Request)
-	user, newToken, err := h.store.Login(c.Request.Context(), username, password, previousToken)
+	user, newToken, err := h.store.Login(c.Request.Context(), *input.Username, *input.Password, previousToken)
 	if err != nil {
+		var valErr *auth.ValidationError
 		switch {
+		case errors.As(err, &valErr):
+			c.JSON(http.StatusBadRequest, gin.H{"error": valErr.Error()})
 		case errors.Is(err, auth.ErrRateLimited):
 			c.JSON(http.StatusTooManyRequests, gin.H{"error": err.Error()})
 		case errors.Is(err, auth.ErrInvalidCredentials):
@@ -80,13 +85,20 @@ func (h *authHandler) changePassword(c *gin.Context) {
 	if !ok {
 		return
 	}
-	currentPassword, newPassword, status, msg := readChangePasswordBody(c)
-	if status != 0 {
+	var input struct {
+		CurrentPassword *string `json:"current_password"`
+		NewPassword     *string `json:"new_password"`
+	}
+	if status, msg := decodeAuthJSONBody(c, &input); status != 0 {
 		c.JSON(status, gin.H{"error": msg})
 		return
 	}
+	if input.CurrentPassword == nil || input.NewPassword == nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "请输入有效的当前密码和新密码"})
+		return
+	}
 
-	updatedUser, newToken, err := h.store.ChangePassword(c.Request.Context(), user.ID, currentPassword, newPassword)
+	updatedUser, newToken, err := h.store.ChangePassword(c.Request.Context(), user.ID, *input.CurrentPassword, *input.NewPassword)
 	if err != nil {
 		var valErr *auth.ValidationError
 		switch {
@@ -149,58 +161,4 @@ func setSessionCookie(c *gin.Context, token string, maxAge int, forceSecure bool
 
 func clearSessionCookie(c *gin.Context, forceSecure bool) {
 	setSessionCookie(c, "", -1, forceSecure)
-}
-
-func readStrictJSONObject(c *gin.Context, wrongCTMsg, badJSONMsg, badShapeMsg string) (map[string]any, int, string) {
-	body, status, msg := readJSONBytes(c, maxAuthBodyBytes, wrongCTMsg)
-	if status != 0 {
-		return nil, status, msg
-	}
-
-	var payload any
-	if err := json.Unmarshal(body, &payload); err != nil {
-		return nil, http.StatusBadRequest, badJSONMsg
-	}
-	obj, ok := payload.(map[string]any)
-	if !ok || obj == nil {
-		return nil, http.StatusBadRequest, badShapeMsg
-	}
-	return obj, 0, ""
-}
-
-// readLoginBody 严格解析并校验登录 JSON 请求体，拒绝缺失字段或非字符串类型，并原样保留密码中的空白字符。
-func readLoginBody(c *gin.Context) (username, password string, errStatus int, errMsg string) {
-	obj, status, msg := readStrictJSONObject(c, "请使用 JSON 格式提交登录信息", "登录信息不是有效的 JSON", "请输入有效的用户名和密码")
-	if status != 0 {
-		return "", "", status, msg
-	}
-
-	rawUser, userOK := obj["username"].(string)
-	rawPass, passOK := obj["password"].(string)
-	if !userOK || !passOK ||
-		utf8.RuneCountInString(rawUser) > auth.MaxUsernameLength ||
-		utf8.RuneCountInString(rawPass) > auth.MaxPasswordLength {
-		return "", "", http.StatusBadRequest, "请输入有效的用户名和密码"
-	}
-
-	return rawUser, rawPass, 0, ""
-}
-
-// readChangePasswordBody 严格解析自助改密 JSON 载荷（current_password / new_password），拒绝多余字段与非字符串。
-func readChangePasswordBody(c *gin.Context) (currentPassword, newPassword string, errStatus int, errMsg string) {
-	obj, status, msg := readStrictJSONObject(c, "请使用 JSON 格式提交数据", "请求数据格式不正确", "请输入有效的当前密码和新密码")
-	if status != 0 {
-		return "", "", status, msg
-	}
-	if len(obj) != 2 {
-		return "", "", http.StatusBadRequest, "请求数据格式不正确"
-	}
-	cur, curOK := obj["current_password"].(string)
-	next, nextOK := obj["new_password"].(string)
-	if !curOK || !nextOK ||
-		utf8.RuneCountInString(cur) > auth.MaxPasswordLength ||
-		utf8.RuneCountInString(next) > auth.MaxPasswordLength {
-		return "", "", http.StatusBadRequest, "请输入有效的当前密码和新密码"
-	}
-	return cur, next, 0, ""
 }

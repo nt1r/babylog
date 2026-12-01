@@ -1,7 +1,6 @@
 import { Link, useRouterState } from '@tanstack/react-router';
 import { PlusIcon, Search } from 'lucide-react';
 import { BabySwitcher } from '@/components/app-shell/baby-switcher';
-import { getShortcutModifierSymbol } from '@/components/app-shell/command-palette';
 import { ThemeSwitcher } from '@/components/app-shell/theme-switcher';
 import { UserMenu } from '@/components/app-shell/user-menu';
 import {
@@ -18,6 +17,7 @@ import { Separator } from '@/components/ui/separator';
 import { SidebarTrigger } from '@/components/ui/sidebar';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { useActiveBabyId } from '@/lib/baby';
+import { getShortcutModifierSymbol } from '@/lib/commands';
 import { findNavItemByPath, isAccountLevelRoute, openContextualCreate } from '@/navigation/menu';
 import { useOverlayStore } from '@/stores/overlays';
 

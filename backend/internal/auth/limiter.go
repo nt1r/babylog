@@ -46,7 +46,7 @@ func (g *loginGuard) setClock(fn func() time.Time) *loginGuard {
 
 // checkAllowed 校验目标归一化用户名在当前 15 分钟窗口内是否未达失败上限；超限时返回 [ErrRateLimited]。
 func (g *loginGuard) checkAllowed(username string) error {
-	key := NormalizeUsername(username)
+	key := normalizeUsername(username)
 	g.mu.Lock()
 	defer g.mu.Unlock()
 
@@ -65,7 +65,7 @@ func (g *loginGuard) checkAllowed(username string) error {
 
 // recordFailure 记录一次针对目标归一化用户名的登录失败；桶数触达上限时清理过期桶并淘汰最冷桶，确保内存严格有界。
 func (g *loginGuard) recordFailure(username string) {
-	key := NormalizeUsername(username)
+	key := normalizeUsername(username)
 	g.mu.Lock()
 	defer g.mu.Unlock()
 
@@ -103,7 +103,7 @@ func (g *loginGuard) recordFailure(username string) {
 
 // recordSuccess 在目标用户登录成功后清零其失败计数桶。
 func (g *loginGuard) recordSuccess(username string) {
-	key := NormalizeUsername(username)
+	key := normalizeUsername(username)
 	g.mu.Lock()
 	delete(g.failures, key)
 	g.mu.Unlock()

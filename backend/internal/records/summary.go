@@ -102,9 +102,7 @@ func accumulateSleepSummary(sum *SleepDailySummary, r SleepRecord, mins int) {
 // accumulateSleepByLocalDay 将睡眠记录切片按本地自然日边界切分并累加为每日睡眠小计；
 // allowedKeys 非空时仅保留指定自然日键，避免列表反查出的跨夜睡眠将非当前页相邻日混入结果。
 func accumulateSleepByLocalDay(sleeps []SleepRecord, loc *time.Location, allowedKeys map[string]struct{}) map[string]SleepDailySummary {
-	if loc == nil {
-		loc, _ = timeutil.LoadLocation("")
-	}
+	loc = timeutil.OrDefaultLocation(loc)
 	summaries := make(map[string]SleepDailySummary, len(allowedKeys))
 	for _, r := range sleeps {
 		st, err1 := timeutil.ParseTimestamp(r.StartedAt)
@@ -161,9 +159,7 @@ func (s *WindowSnapshot) SummarizeByLocalDay(loc *time.Location) map[string]Dail
 	if s == nil {
 		return result
 	}
-	if loc == nil {
-		loc, _ = timeutil.LoadLocation("")
-	}
+	loc = timeutil.OrDefaultLocation(loc)
 
 	for _, r := range s.Feedings {
 		ts, err := timeutil.ParseTimestamp(r.RecordedAt)

@@ -71,7 +71,7 @@ func (s *Store) CreateForUser(ctx context.Context, userID int64, in UpsertInput,
 		return nil, ErrNotFound
 	}
 	now := s.now()
-	clean, err := ValidateAndNormalize(in, now, loc)
+	clean, err := validateAndNormalize(in, now, loc)
 	if err != nil {
 		return nil, err
 	}
@@ -116,7 +116,7 @@ func (s *Store) UpdateForUser(ctx context.Context, userID, babyID int64, in Upse
 		return nil, ErrNotFound
 	}
 	now := s.now()
-	clean, err := ValidateAndNormalize(in, now, loc)
+	clean, err := validateAndNormalize(in, now, loc)
 	if err != nil {
 		return nil, err
 	}
@@ -174,7 +174,7 @@ func (s *Store) UpdateDefaultClinic(ctx context.Context, userID, babyID int64, r
 	if userID <= 0 || babyID <= 0 {
 		return "", ErrNotFound
 	}
-	clinicName, err := ValidateClinicName(rawClinicName)
+	clinicName, err := validateClinicName(rawClinicName)
 	if err != nil {
 		return "", err
 	}
@@ -202,10 +202,10 @@ func (s *Store) UpdateDefaultClinic(ctx context.Context, userID, babyID int64, r
 }
 
 // SyncDefaultClinicTx 在调用方既有 SQLite 事务内原子同步宝宝的常去接种门诊名称：
-// 内部经 [ValidateClinicName] 完成裁剪与长度校验，空串直接跳过；
+// 内部经 validateClinicName 完成裁剪与长度校验，空串直接跳过；
 // 显式置顶（explicitPin）时直接覆写；否则仅在允许自动记忆（如非产院常规社区剂次）且档案尚无默认门诊时补写。
 func SyncDefaultClinicTx(tx *gorm.DB, babyID int64, clinicName string, explicitPin bool, allowAutoRemember bool, nowStr string) error {
-	normClinic, err := ValidateClinicName(clinicName)
+	normClinic, err := validateClinicName(clinicName)
 	if err != nil {
 		return err
 	}

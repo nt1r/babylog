@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -126,7 +127,7 @@ func TestCLIAdminInitSuccessAndDuplicateGuard(t *testing.T) {
 	defer func() { _ = db.Close() }()
 
 	store := auth.NewStore(db.Gorm())
-	user, err := store.Authenticate(context.Background(), "papa", "  padded-secret-123  ")
+	user, _, err := store.Login(context.Background(), "papa", "  padded-secret-123  ", "")
 	if err != nil || user == nil || user.Username != "papa" || user.Role != "admin" {
 		t.Fatalf("预期保留空格密码验证通过，实际 (%+v, %v)", user, err)
 	}
@@ -143,7 +144,7 @@ func TestCLIAdminInitSuccessAndDuplicateGuard(t *testing.T) {
 	if !strings.Contains(dupStderr, "管理员已存在") {
 		t.Errorf("重复初始化错误提示异常：%q", dupStderr)
 	}
-	stillUser, err := store.Authenticate(context.Background(), "papa", "  padded-secret-123  ")
+	stillUser, _, err := store.Login(context.Background(), "papa", "  padded-secret-123  ", "")
 	if err != nil || stillUser == nil || stillUser.Username != "papa" {
 		t.Fatalf("重复初始化失败后原有管理员 papa 应保持完好，实际 (%+v, %v)", stillUser, err)
 	}
@@ -167,7 +168,7 @@ func TestCLIAdminInitSuccessAndDuplicateGuard(t *testing.T) {
 	}
 	defer func() { _ = relDB.Close() }()
 
-	defaultAdmin, err := auth.NewStore(relDB.Gorm()).Authenticate(context.Background(), "admin", "relative-path-secret")
+	defaultAdmin, _, err := auth.NewStore(relDB.Gorm()).Login(context.Background(), "admin", "relative-path-secret", "")
 	if err != nil || defaultAdmin == nil || defaultAdmin.Username != "admin" || defaultAdmin.Role != "admin" {
 		t.Fatalf("默认用户名 admin 初始化后认证失败：(%+v, %v)", defaultAdmin, err)
 	}
@@ -543,15 +544,10 @@ func TestCLIUserLifecycleAndAdminRecovery(t *testing.T) {
 		t.Fatalf("打开测试库失败: %v", err)
 	}
 	store := auth.NewStore(db.Gorm())
-	aliceAuth, err := store.Authenticate(context.Background(), "alice", "alice-initial-secret-123")
+	aliceAuth, aliceToken, err := store.Login(context.Background(), "alice", "alice-initial-secret-123", "")
 	if err != nil || aliceAuth == nil || !aliceAuth.MustChangePassword {
 		_ = db.Close()
 		t.Fatalf("Alice 初始登录状态异常：(%+v, %v)", aliceAuth, err)
-	}
-	aliceToken, err := store.CreateSession(context.Background(), aliceAuth.ID, "")
-	if err != nil {
-		_ = db.Close()
-		t.Fatalf("为 Alice 创建会话失败: %v", err)
 	}
 	// 通过领域 Store 为 Alice 写入 1 个宝宝档案与 1 条喂养记录，验证启停用不损失业务数据。
 	aliceBaby, err := baby.NewStore(db.Gorm()).CreateForUser(context.Background(), aliceAuth.ID, baby.UpsertInput{
@@ -572,15 +568,10 @@ func TestCLIUserLifecycleAndAdminRecovery(t *testing.T) {
 		_ = db.Close()
 		t.Fatalf("为 Alice 写入喂养记录失败: %v", err)
 	}
-	bossAuth, err := store.Authenticate(context.Background(), "boss", "boss-initial-secret-123")
+	bossAuth, bossToken, err := store.Login(context.Background(), "boss", "boss-initial-secret-123", "")
 	if err != nil || bossAuth == nil {
 		_ = db.Close()
 		t.Fatalf("Boss 初始认证失败: (%+v, %v)", bossAuth, err)
-	}
-	bossToken, err := store.CreateSession(context.Background(), bossAuth.ID, "")
-	if err != nil {
-		_ = db.Close()
-		t.Fatalf("为 Boss 创建会话失败: %v", err)
 	}
 	_ = db.Close()
 
@@ -596,7 +587,7 @@ func TestCLIUserLifecycleAndAdminRecovery(t *testing.T) {
 		_ = db.Close()
 		t.Fatalf("停用 Alice 后旧会话应失效，实际 (%+v, %v)", sess, err)
 	}
-	if _, err := store.Authenticate(context.Background(), "Alice", "alice-initial-secret-123"); err != auth.ErrUserDisabled {
+	if _, _, err := store.Login(context.Background(), "Alice", "alice-initial-secret-123", ""); !errors.Is(err, auth.ErrUserDisabled) {
 		_ = db.Close()
 		t.Fatalf("停用 Alice 后输对密码应返回 ErrUserDisabled，实际 %v", err)
 	}
@@ -614,7 +605,7 @@ func TestCLIUserLifecycleAndAdminRecovery(t *testing.T) {
 	if err != nil {
 		t.Fatalf("检查 --force-change 后重开库失败: %v", err)
 	}
-	if aliceForced, authErr := auth.NewStore(db.Gorm()).Authenticate(context.Background(), "Alice", "alice-reset-secret-456"); authErr != nil || aliceForced == nil || !aliceForced.MustChangePassword {
+	if aliceForced, _, authErr := auth.NewStore(db.Gorm()).Login(context.Background(), "Alice", "alice-reset-secret-456", ""); authErr != nil || aliceForced == nil || !aliceForced.MustChangePassword {
 		_ = db.Close()
 		t.Fatalf("带 --force-change 重置后 Alice 应处于待改密态：(%+v, %v)", aliceForced, authErr)
 	}
@@ -641,10 +632,10 @@ func TestCLIUserLifecycleAndAdminRecovery(t *testing.T) {
 		if sess, err := store.GetSession(context.Background(), bossToken); err != nil || sess != nil {
 			t.Fatalf("重置 Boss 密码后原会话应被吊销，实际 (%+v, %v)", sess, err)
 		}
-		if recovered, err := store.Authenticate(context.Background(), "boss", "boss-recovery-secret-456"); err != nil || recovered == nil || recovered.Role != auth.RoleAdmin {
+		if recovered, _, err := store.Login(context.Background(), "boss", "boss-recovery-secret-456", ""); err != nil || recovered == nil || recovered.Role != auth.RoleAdmin {
 			t.Fatalf("Boss 救灾新密码认证失败：(%+v, %v)", recovered, err)
 		}
-		if aliceRecovered, err := store.Authenticate(context.Background(), "Alice", "alice-reset-secret-456"); err != nil || aliceRecovered == nil || aliceRecovered.MustChangePassword {
+		if aliceRecovered, _, err := store.Login(context.Background(), "Alice", "alice-reset-secret-456", ""); err != nil || aliceRecovered == nil || aliceRecovered.MustChangePassword {
 			t.Fatalf("Alice 新密码认证失败（未指定 --force-change 应为 false）：(%+v, %v)", aliceRecovered, err)
 		}
 		// 核验停用再启用及重置密码后，Alice 原有的宝宝档案与喂养记录完整保留零丢失。

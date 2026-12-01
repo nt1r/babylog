@@ -1,7 +1,52 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import type { UserRole } from '@/lib/auth';
+import { PASSWORD_MAX_LENGTH, PASSWORD_MIN_LENGTH, USERNAME_MAX_LENGTH, type UserRole } from '@/lib/auth';
 import { apiRequest } from '@/lib/http';
 import { ADMIN_USERS_QUERY_KEY } from '@/lib/query-client';
+
+export interface AdminCreateUserValidationErrors {
+  username?: string;
+  password?: string;
+}
+
+/** 校验管理员创建普通用户表单（用户名无首尾空白且不超过上限、初始密码满足长度边界）。 */
+export function validateAdminCreateUserForm(
+  username: string,
+  password: string,
+): { payload: { username: string; password: string } | null; errors: AdminCreateUserValidationErrors } {
+  const errors: AdminCreateUserValidationErrors = {};
+  const trimmedUsername = username.trim();
+  if (!trimmedUsername) {
+    errors.username = '请输入用户名';
+  } else if (username !== trimmedUsername) {
+    errors.username = '用户名开头和结尾不能有空格';
+  } else if (Array.from(trimmedUsername).length > USERNAME_MAX_LENGTH) {
+    errors.username = `用户名最多 ${USERNAME_MAX_LENGTH} 个字`;
+  }
+
+  const passLen = Array.from(password).length;
+  if (!password) {
+    errors.password = '请输入初始密码';
+  } else if (passLen < PASSWORD_MIN_LENGTH || passLen > PASSWORD_MAX_LENGTH) {
+    errors.password = `初始密码长度须为 ${PASSWORD_MIN_LENGTH} 至 ${PASSWORD_MAX_LENGTH} 位`;
+  }
+
+  if (errors.username || errors.password) {
+    return { payload: null, errors };
+  }
+  return { payload: { username: trimmedUsername, password }, errors: {} };
+}
+
+/** 校验管理员重置普通用户临时密码输入，合法时返回 null，否则返回中文错误提示。 */
+export function validateAdminResetPassword(password: string): string | null {
+  if (!password) {
+    return '请输入新的临时密码';
+  }
+  const passLen = Array.from(password).length;
+  if (passLen < PASSWORD_MIN_LENGTH || passLen > PASSWORD_MAX_LENGTH) {
+    return `临时密码长度须为 ${PASSWORD_MIN_LENGTH} 至 ${PASSWORD_MAX_LENGTH} 位`;
+  }
+  return null;
+}
 
 export interface AdminUserSummary {
   id: number;

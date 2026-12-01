@@ -63,27 +63,6 @@ func TestValidators(t *testing.T) {
 			}
 		}
 	})
-
-	// 32 字节（256 bit）随机令牌经无填充 base64url 编码后固定为 43 个字符。
-	t.Run("仅放行43位base64url会话令牌", func(t *testing.T) {
-		if !auth.IsSessionToken(strings.Repeat("A", 43)) {
-			t.Error("expected 43 A's valid")
-		}
-		if !auth.IsSessionToken(strings.Repeat("aZ09_-", 7) + "x") {
-			t.Error("expected 43 base64url chars valid")
-		}
-		invalid := []string{
-			"",
-			strings.Repeat("A", 42),
-			strings.Repeat("A", 44),
-			strings.Repeat("A", 42) + "+",
-		}
-		for _, tok := range invalid {
-			if auth.IsSessionToken(tok) {
-				t.Errorf("expected token %q invalid", tok)
-			}
-		}
-	})
 }
 
 func TestStoreInfrastructureAndLegacyCompat(t *testing.T) {
@@ -135,17 +114,18 @@ func TestStoreInfrastructureAndLegacyCompat(t *testing.T) {
 			t.Fatalf("seed legacy admin: %v", err)
 		}
 
-		user, err := store.Authenticate(ctx, "LEGACY-ADMIN", "node-compat-secret-123")
+		user, token, err := store.Login(ctx, "LEGACY-ADMIN", "node-compat-secret-123", "")
 		if err != nil {
-			t.Fatalf("authenticate legacy admin: %v", err)
+			t.Fatalf("login legacy admin: %v", err)
 		}
-		if user == nil || user.Username != "legacy-admin" || user.Role != auth.RoleAdmin {
-			t.Fatalf("expected legacy admin authenticated, got %+v", user)
+		if user == nil || user.Username != "legacy-admin" || user.Role != auth.RoleAdmin || len(token) != 43 {
+			t.Fatalf("expected legacy admin authenticated with 43-char session token, got user=%+v tokenLen=%d", user, len(token))
 		}
 	})
 
-	// 校验 Store.Login 外部接口：限流窗口与会话过期共用 WithClock，且停用账号密码正确时返回 ErrUserDisabled 不计入失败。
-	t.Run("Login统一收口限流时钟同步与停用用户语义", func(t *testing.T) {
+	// 校验 Store.Login 外部接口：超长凭据在进入 scrypt 前被拦截、限流窗口与会话过期共用 WithClock，
+	// 停用账号密码正确时返回 ErrUserDisabled 不计入失败，畸形令牌通过 GetSession 被安全忽略。
+	t.Run("Login统一收口防DoS长度守卫限流时钟同步与停用用户语义", func(t *testing.T) {
 		now := time.Date(2026, 11, 25, 12, 0, 0, 0, time.UTC)
 		store, _, _ := openTestStore(t)
 		store.WithClock(func() time.Time { return now })
@@ -159,6 +139,21 @@ func TestStoreInfrastructureAndLegacyCompat(t *testing.T) {
 		}
 		if _, err := store.SetUserDisabledByID(ctx, alice.ID, true); err != nil {
 			t.Fatalf("disable alice: %v", err)
+		}
+
+		// 超长用户名/密码在进入 scrypt 之前直接返回 ValidationError，且不计入失败限流桶。
+		for _, pair := range [][2]string{
+			{strings.Repeat("u", auth.MaxUsernameLength+1), "admin-secret-123"},
+			{"admin", strings.Repeat("p", auth.MaxPasswordLength+1)},
+		} {
+			var valErr *auth.ValidationError
+			if _, _, err := store.Login(ctx, pair[0], pair[1], ""); !errors.As(err, &valErr) {
+				t.Fatalf("超长登录凭据预期返回 ValidationError，实际 %v", err)
+			}
+		}
+		var valErr *auth.ValidationError
+		if _, _, err := store.ChangePassword(ctx, alice.ID, strings.Repeat("p", auth.MaxPasswordLength+1), "brand-new-secret-123"); !errors.As(err, &valErr) {
+			t.Fatalf("超长当前密码改密预期返回 ValidationError，实际 %v", err)
 		}
 
 		// 停用用户提交正确密码返回 ErrUserDisabled，且连续 11 次不会触发限流。
@@ -181,12 +176,17 @@ func TestStoreInfrastructureAndLegacyCompat(t *testing.T) {
 		// 推进 WithClock 满 15 分钟后自动解限并签发有效会话，同时清零失败计数。
 		now = now.Add(15 * time.Minute)
 		user, token, err := store.Login(ctx, "admin", "admin-secret-123", "")
-		if err != nil || user == nil || !auth.IsSessionToken(token) {
-			t.Fatalf("15 分钟窗口滑出后登录应成功，实际 user=%+v tokenLen=%d err=%v", user, len(token), err)
+		if err != nil || user == nil || len(token) != 43 {
+			t.Fatalf("15 分钟窗口滑出后登录应成功并签发 43 位令牌，实际 user=%+v tokenLen=%d err=%v", user, len(token), err)
 		}
 		restored, err := store.GetSession(ctx, token)
 		if err != nil || restored == nil || restored.ID != user.ID {
 			t.Fatalf("新签发会话应可正常恢复，实际 restored=%+v err=%v", restored, err)
+		}
+		for _, badTok := range []string{"", strings.Repeat("A", 42), strings.Repeat("A", 44), strings.Repeat("A", 42) + "+"} {
+			if badUser, badErr := store.GetSession(ctx, badTok); badErr != nil || badUser != nil {
+				t.Fatalf("畸形令牌 %q 应被安全忽略，实际 user=%+v err=%v", badTok, badUser, badErr)
+			}
 		}
 	})
 }

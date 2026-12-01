@@ -1,4 +1,4 @@
-import { MonitorIcon, MoonIcon, SunIcon } from 'lucide-react';
+import { MoonIcon, SunIcon } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import {
   DropdownMenu,
@@ -8,13 +8,7 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
-import { type ThemeMode, usePreferencesStore } from '@/stores/preferences';
-
-const THEME_LABELS: Record<ThemeMode, string> = {
-  light: '浅色模式',
-  dark: '深色护眼',
-  system: '跟随系统',
-};
+import { THEME_MODE_LABELS, THEME_MODE_OPTIONS, usePreferencesStore } from '@/stores/preferences';
 
 export function ThemeSwitcher({ showTooltip = true }: { showTooltip?: boolean }) {
   const themeMode = usePreferencesStore((state) => state.themeMode);
@@ -30,7 +24,7 @@ export function ThemeSwitcher({ showTooltip = true }: { showTooltip?: boolean })
           variant="ghost"
           size="icon-sm"
           className="text-muted-foreground hover:text-foreground"
-          aria-label={`切换外观主题（当前：${THEME_LABELS[themeMode]}）`}
+          aria-label={`切换外观主题（当前：${THEME_MODE_LABELS[themeMode]}）`}
         />
       }
     >
@@ -43,7 +37,7 @@ export function ThemeSwitcher({ showTooltip = true }: { showTooltip?: boolean })
       {showTooltip ? (
         <Tooltip>
           <TooltipTrigger render={trigger} />
-          <TooltipContent>切换主题（{THEME_LABELS[themeMode]}）</TooltipContent>
+          <TooltipContent>切换主题（{THEME_MODE_LABELS[themeMode]}）</TooltipContent>
         </Tooltip>
       ) : (
         trigger
@@ -58,18 +52,15 @@ export function ThemeSwitcher({ showTooltip = true }: { showTooltip?: boolean })
             }
           }}
         >
-          <DropdownMenuRadioItem value="light">
-            <SunIcon className="size-4" />
-            浅色模式
-          </DropdownMenuRadioItem>
-          <DropdownMenuRadioItem value="dark">
-            <MoonIcon className="size-4" />
-            深色护眼
-          </DropdownMenuRadioItem>
-          <DropdownMenuRadioItem value="system">
-            <MonitorIcon className="size-4" />
-            跟随系统
-          </DropdownMenuRadioItem>
+          {THEME_MODE_OPTIONS.map((option) => {
+            const Icon = option.icon;
+            return (
+              <DropdownMenuRadioItem key={option.value} value={option.value}>
+                <Icon className="size-4" />
+                {option.label}
+              </DropdownMenuRadioItem>
+            );
+          })}
         </DropdownMenuRadioGroup>
       </DropdownMenuContent>
     </DropdownMenu>

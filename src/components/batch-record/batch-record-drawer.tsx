@@ -35,18 +35,7 @@ import {
   useUndoBatchRecordsMutation,
 } from '@/lib/records';
 import { formatLocalDateKey, formatShortCnDate } from '@/lib/time';
-import { useOverlayStore } from '@/stores/overlays';
-
-function hasNestedOverlayOpen(): boolean {
-  if (
-    document.querySelector(
-      '[data-slot="popover-content"], [data-slot="dialog-content"], [data-slot="alert-dialog-content"]',
-    )
-  ) {
-    return true;
-  }
-  return document.querySelectorAll('[data-slot="drawer-popup"]').length > 1;
-}
+import { hasNestedOverlay, useOverlayStore } from '@/stores/overlays';
 
 /**
  * 喂养与护理批量补录抽屉：
@@ -216,7 +205,7 @@ export function BatchRecordDrawer() {
     function handleWindowKeyDown(event: KeyboardEvent) {
       if (event.repeat || event.isComposing || event.keyCode === 229) return;
       if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
-        if (hasNestedOverlayOpen()) return;
+        if (hasNestedOverlay()) return;
         event.preventDefault();
         void submitBatchRef.current('continue');
       }
