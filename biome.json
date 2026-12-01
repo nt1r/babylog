@@ -166,11 +166,10 @@
     },
     {
       "includes": [
-        "src/components/chart-card.tsx",
-        "src/components/date-time-input-row.tsx",
-        "src/components/delete-confirm-dialog.tsx",
-        "src/components/entity-drawer.tsx",
-        "src/components/list-page-card.tsx"
+        "src/components/*.tsx",
+        "!src/components/quick-record-drawer.tsx",
+        "!src/components/record-list-page.tsx",
+        "!src/components/password-length-hint.tsx"
       ],
       "linter": {
         "rules": {
