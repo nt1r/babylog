@@ -1,9 +1,10 @@
 import { createFileRoute, useNavigate } from '@tanstack/react-router';
-import { AlertCircle, Eye, EyeOff, LockKeyhole, RotateCw, UserRound } from 'lucide-react';
+import { AlertCircle, LockKeyhole, RotateCw, UserRound } from 'lucide-react';
 import { type FormEvent, useEffect, useState } from 'react';
 import { ThemeSwitcher } from '@/components/app-shell/theme-switcher';
 import { BrandMark } from '@/components/brand/brand-mark';
 import { LittleMoments } from '@/components/brand/little-moments';
+import { PasswordInput } from '@/components/password-input';
 import { Alert, AlertTitle } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader } from '@/components/ui/card';
@@ -204,47 +205,31 @@ function LoginPage() {
 
                       <Field invalid={Boolean(fieldErrors.password)}>
                         <FieldLabel htmlFor="login-password">密码</FieldLabel>
-                        <InputGroup className="h-12">
-                          <InputGroupAddon align="inline-start">
-                            <LockKeyhole className="size-4.5" strokeWidth={1.75} aria-hidden="true" />
-                          </InputGroupAddon>
-                          <InputGroupInput
-                            id="login-password"
-                            name="password"
-                            type={showPassword ? 'text' : 'password'}
-                            value={password}
-                            disabled={pending}
-                            aria-invalid={Boolean(fieldErrors.password)}
-                            placeholder="请输入密码"
-                            autoComplete="current-password"
-                            enterKeyHint="done"
-                            onChange={(event) => {
-                              setPassword(event.target.value);
-                              setSubmitError('');
-                              if (fieldErrors.password) {
-                                setFieldErrors((prev) => ({ ...prev, password: undefined }));
-                              }
-                            }}
-                          />
-                          <InputGroupAddon align="inline-end">
-                            <Button
-                              type="button"
-                              variant="ghost"
-                              size="icon"
-                              disabled={pending}
-                              className="size-10 rounded-lg text-muted-foreground hover:text-foreground"
-                              aria-label={showPassword ? '隐藏密码' : '显示密码'}
-                              aria-pressed={showPassword}
-                              onClick={() => setShowPassword((visible) => !visible)}
-                            >
-                              {showPassword ? (
-                                <EyeOff className="size-4.5" strokeWidth={1.75} aria-hidden="true" />
-                              ) : (
-                                <Eye className="size-4.5" strokeWidth={1.75} aria-hidden="true" />
-                              )}
-                            </Button>
-                          </InputGroupAddon>
-                        </InputGroup>
+                        <PasswordInput
+                          id="login-password"
+                          name="password"
+                          value={password}
+                          visible={showPassword}
+                          onVisibleChange={setShowPassword}
+                          disabled={pending}
+                          aria-invalid={Boolean(fieldErrors.password)}
+                          placeholder="请输入密码"
+                          autoComplete="current-password"
+                          enterKeyHint="done"
+                          groupClassName="h-12"
+                          toggleButtonSize="icon"
+                          toggleButtonClassName="size-10 rounded-lg text-muted-foreground hover:text-foreground"
+                          toggleIconClassName="size-4.5"
+                          toggleLabel="密码"
+                          startIcon={<LockKeyhole className="size-4.5" strokeWidth={1.75} aria-hidden="true" />}
+                          onChange={(event) => {
+                            setPassword(event.target.value);
+                            setSubmitError('');
+                            if (fieldErrors.password) {
+                              setFieldErrors((prev) => ({ ...prev, password: undefined }));
+                            }
+                          }}
+                        />
                         <FieldError>{fieldErrors.password}</FieldError>
                       </Field>
                     </FieldGroup>

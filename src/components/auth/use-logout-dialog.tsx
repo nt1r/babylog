@@ -1,16 +1,23 @@
 import { useNavigate } from '@tanstack/react-router';
 import { useCallback, useState } from 'react';
+import { DeleteConfirmDialog } from '@/components/delete-confirm-dialog';
 import { toast } from '@/components/ui/toast';
 import { useAuthStore } from '@/stores/auth';
 
 /**
- * 统一的退出登录确认状态与执行逻辑，供顶部账号菜单、设置页与强制改密页复用。
+ * 统一的退出登录确认弹窗 Hook：
+ * 内部收口弹窗显隐、确认文案、提交锁定、会话清理与跳转登录页，
+ * 调用方只需触发 `openLogout` 并渲染 `logoutDialog`。
  */
-export function useLogoutAction() {
+export function useLogoutDialog() {
   const logout = useAuthStore((state) => state.logout);
   const navigate = useNavigate();
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [pending, setPending] = useState(false);
+
+  const openLogout = useCallback(() => {
+    setConfirmOpen(true);
+  }, []);
 
   const confirmLogout = useCallback(async () => {
     if (pending) return;
@@ -27,10 +34,17 @@ export function useLogoutAction() {
     }
   }, [logout, navigate, pending]);
 
-  return {
-    confirmOpen,
-    setConfirmOpen,
-    pending,
-    confirmLogout,
-  };
+  const logoutDialog = (
+    <DeleteConfirmDialog
+      open={confirmOpen}
+      onOpenChange={setConfirmOpen}
+      title="确认退出登录？"
+      description="退出后下次访问需要重新输入账号和密码。"
+      confirmLabel={pending ? '正在退出…' : '确认退出'}
+      pending={pending}
+      onConfirm={confirmLogout}
+    />
+  );
+
+  return { openLogout, logoutDialog };
 }

@@ -65,8 +65,8 @@ type UpsertInput struct {
 	DefaultClinicName *string  `json:"default_clinic_name,omitempty"`
 }
 
-// ValidateClinicName 校验并标准化常去接种门诊名称（允许空串表示清空，最多 80 个字）。
-func ValidateClinicName(raw string) (string, error) {
+// validateClinicName 校验并标准化常去接种门诊名称（允许空串表示清空，最多 80 个字）。
+func validateClinicName(raw string) (string, error) {
 	trimmed := strings.TrimSpace(raw)
 	if utf8.RuneCountInString(trimmed) > MaxClinicNameLength {
 		return "", &ValidationError{Message: "常去接种门诊最多 80 个字"}
@@ -74,13 +74,11 @@ func ValidateClinicName(raw string) (string, error) {
 	return trimmed, nil
 }
 
-// ValidateAndNormalize 校验并标准化宝宝档案输入，返回可直接入库的归一化副本。
+// validateAndNormalize 校验并标准化宝宝档案输入，返回可直接入库的归一化副本。
 // 出生日期按 loc 对应的本地自然日判断不得晚于今天；可选体重保留 2 位小数、身高保留 1 位小数。
 // 校验失败时返回 [*ValidationError]。
-func ValidateAndNormalize(in UpsertInput, now time.Time, loc *time.Location) (UpsertInput, error) {
-	if loc == nil {
-		loc, _ = timeutil.LoadLocation("")
-	}
+func validateAndNormalize(in UpsertInput, now time.Time, loc *time.Location) (UpsertInput, error) {
+	loc = timeutil.OrDefaultLocation(loc)
 
 	nickname := strings.TrimSpace(in.Nickname)
 	nicknameLen := utf8.RuneCountInString(nickname)
@@ -133,7 +131,7 @@ func ValidateAndNormalize(in UpsertInput, now time.Time, loc *time.Location) (Up
 
 	var clinicName *string
 	if in.DefaultClinicName != nil {
-		normClinic, err := ValidateClinicName(*in.DefaultClinicName)
+		normClinic, err := validateClinicName(*in.DefaultClinicName)
 		if err != nil {
 			return UpsertInput{}, err
 		}

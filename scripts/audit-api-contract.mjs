@@ -24,7 +24,7 @@ const RECORD_CATEGORIES = ['feeding', 'sleep', 'care', 'health'];
  */
 const OPENSPEC_RESERVED_FIELDS = new Map([
   ['baby.Profile.created_at', 'openspec/specs/baby-profile/spec.md（宝宝档案响应契约字段）'],
-  ['dashboard.PeriodActiveDays.care_days', 'openspec/specs/dashboard-insights/spec.md（周期活跃天数四类分项）'],
+  ['dashboard.PeriodActiveDays.care_days', 'openspec/specs/dashboard-insights/spec.md（周期活跃天数三类分项）'],
 ]);
 
 /** 仅用于反序列化请求体或内部配置的 Go 结构体后缀，不作为响应字段消费检查目标。 */
@@ -451,6 +451,50 @@ export function stripTopLevelTypeBlocks(source) {
 }
 
 /**
+ * 按前端运行时源码分类后端响应字段的消费状态，并标出被同名字段全局词法扫描遮蔽的白名单条目。
+ * @param {Array<{ key: string, pkg: string, structName: string, jsonField: string }>} goFields
+ * @param {string} runtimeCorpus
+ * @param {Map<string, string>} reservedMap
+ */
+export function classifyResponseFields(goFields, runtimeCorpus, reservedMap = OPENSPEC_RESERVED_FIELDS) {
+  /** @type {Array<{ key: string, reason: string }>} */
+  const reservedFields = [];
+  /** @type {Array<{ key: string, jsonField: string, reason: string }>} */
+  const maskedReservedFields = [];
+  /** @type {Array<{ key: string, jsonField: string }>} */
+  const unreferencedFields = [];
+  /** @type {Set<string>} */
+  const seenKeys = new Set();
+
+  for (const field of goFields) {
+    if (seenKeys.has(field.key)) continue;
+    seenKeys.add(field.key);
+
+    const tokenRe = new RegExp(`\\b${field.jsonField}\\b`);
+    const reservedReason = reservedMap.get(field.key);
+    if (tokenRe.test(runtimeCorpus)) {
+      if (reservedReason) {
+        maskedReservedFields.push({ key: field.key, jsonField: field.jsonField, reason: reservedReason });
+      }
+      continue;
+    }
+
+    if (reservedReason) {
+      reservedFields.push({ key: field.key, reason: reservedReason });
+    } else {
+      unreferencedFields.push({ key: field.key, jsonField: field.jsonField });
+    }
+  }
+
+  return {
+    goFieldCount: seenKeys.size,
+    reservedFields,
+    maskedReservedFields,
+    unreferencedFields,
+  };
+}
+
+/**
  * 执行全仓只读契约审计并返回结构化结果。
  */
 function runAudit() {
@@ -490,35 +534,13 @@ function runAudit() {
     .map((file) => stripTopLevelTypeBlocks(fs.readFileSync(file, 'utf8')))
     .join('\n');
 
-  /** @type {Array<{ key: string, reason: string }>} */
-  const reservedFields = [];
-  /** @type {Array<{ key: string, jsonField: string }>} */
-  const unreferencedFields = [];
-  /** @type {Set<string>} */
-  const seenKeys = new Set();
-
-  for (const field of goFields) {
-    if (seenKeys.has(field.key)) continue;
-    seenKeys.add(field.key);
-
-    const tokenRe = new RegExp(`\\b${field.jsonField}\\b`);
-    if (tokenRe.test(runtimeCorpus)) continue;
-
-    const reservedReason = OPENSPEC_RESERVED_FIELDS.get(field.key);
-    if (reservedReason) {
-      reservedFields.push({ key: field.key, reason: reservedReason });
-    } else {
-      unreferencedFields.push({ key: field.key, jsonField: field.jsonField });
-    }
-  }
+  const fieldStats = classifyResponseFields(goFields, runtimeCorpus);
 
   return {
     backendRoutes,
     frontendCalls,
     unusedEndpoints,
-    goFieldCount: seenKeys.size,
-    reservedFields,
-    unreferencedFields,
+    ...fieldStats,
   };
 }
 
@@ -592,6 +614,31 @@ export function useDemo(d: Demo) {
 `);
   assert.ok(!stripped.includes('only_in_type'));
   assert.ok(stripped.includes('used_at_runtime'));
+
+  const classified = classifyResponseFields(
+    [
+      { key: 'baby.Profile.created_at', pkg: 'baby', structName: 'Profile', jsonField: 'created_at' },
+      { key: 'dashboard.Summary.care_days', pkg: 'dashboard', structName: 'Summary', jsonField: 'care_days' },
+      { key: 'baby.Profile.dead_field', pkg: 'baby', structName: 'Profile', jsonField: 'dead_field' },
+    ],
+    'const x = admin.created_at;',
+    new Map([
+      ['baby.Profile.created_at', 'spec-a'],
+      ['dashboard.Summary.care_days', 'spec-b'],
+    ]),
+  );
+  assert.deepEqual(
+    classified.maskedReservedFields.map((f) => f.key),
+    ['baby.Profile.created_at'],
+  );
+  assert.deepEqual(
+    classified.reservedFields.map((f) => f.key),
+    ['dashboard.Summary.care_days'],
+  );
+  assert.deepEqual(
+    classified.unreferencedFields.map((f) => f.key),
+    ['baby.Profile.dead_field'],
+  );
 }
 
 const isEntrypoint = process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href;
@@ -619,6 +666,14 @@ if (isEntrypoint) {
   console.log(`OpenSpec 契约保留字段（前端暂仅类型声明）: ${result.reservedFields.length}`);
   for (const item of result.reservedFields) {
     console.log(`  [契约保留] ${item.key} — ${item.reason}`);
+  }
+  if (result.maskedReservedFields.length > 0) {
+    console.log(`被同名字段全局词法命中遮蔽的契约保留字段: ${result.maskedReservedFields.length}`);
+    for (const item of result.maskedReservedFields) {
+      console.log(
+        `  [同名遮蔽] ${item.key} — 存在同名 "${item.jsonField}" 消费，修改时须按结构体人工核对（${item.reason}）`,
+      );
+    }
   }
   console.log(`未豁免的未消费响应字段: ${result.unreferencedFields.length}`);
   for (const item of result.unreferencedFields) {

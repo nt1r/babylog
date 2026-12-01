@@ -1,11 +1,11 @@
 import { createFileRoute, Navigate, Outlet, useRouterState } from '@tanstack/react-router';
 import { AlertCircle, RotateCw } from 'lucide-react';
-import { useEffect } from 'react';
+import { Fragment, useEffect } from 'react';
 import { AppShell } from '@/components/app-shell';
 import { Button } from '@/components/ui/button';
 import { Empty, EmptyActions, EmptyDescription, EmptyMedia, EmptyTitle } from '@/components/ui/empty';
 import { Skeleton } from '@/components/ui/skeleton';
-import { useSyncActiveBaby } from '@/lib/baby';
+import { useActiveBabyId, useSyncActiveBaby } from '@/lib/baby';
 import { findNavItemByPath, isAccountLevelRoute } from '@/navigation/menu';
 import { useAuthStore } from '@/stores/auth';
 
@@ -30,6 +30,7 @@ function AuthenticatedLayout() {
 
   const shouldLoadBabies = Boolean(user) && !restoring && !user?.must_change_password;
   const { babies, babiesQuery, isSynced } = useSyncActiveBaby(shouldLoadBabies);
+  const activeBabyId = useActiveBabyId();
 
   useEffect(() => {
     if (user) {
@@ -90,9 +91,16 @@ function AuthenticatedLayout() {
     return <Navigate to="/onboarding" replace />;
   }
 
+  // 按「账号级页面」与「当前宝宝 ID」隔离业务路由子树：
+  // 切换宝宝时自动卸载重挂载所有宝宝级页面，根治筛选、日历、草稿与折叠态跨娃泄漏；
+  // 同时保持 `/settings`、`/admin/users` 稳定挂载，保留设置页内未保存草稿的切娃确认拦截。
+  const routeScopeKey = accountRoute ? 'account' : `baby-${activeBabyId ?? 'none'}`;
+
   return (
     <AppShell>
-      <Outlet />
+      <Fragment key={routeScopeKey}>
+        <Outlet />
+      </Fragment>
     </AppShell>
   );
 }

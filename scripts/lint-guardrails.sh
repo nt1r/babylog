@@ -101,6 +101,43 @@ if grep -rnE '<CardContent[^>]*\b(p-0|px-0)\b' src/routes/_app/ src/components/;
   exit 1
 fi
 
+# 6.4 业务表单输入控件（Input / PasswordInput / Textarea）声明字面量 id 时须配对同文件 htmlFor 或 aria-label / aria-labelledby
+node -e '
+const fs = require("node:fs");
+const path = require("node:path");
+const bad = [];
+function walk(dir) {
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      walk(full);
+    } else if (entry.isFile() && full.endsWith(".tsx") && !full.startsWith("src/components/ui/")) {
+      const content = fs.readFileSync(full, "utf8");
+      for (const m of content.matchAll(/<(Input|PasswordInput|Textarea)\b([\s\S]*?)\/>/g)) {
+        const props = m[2];
+        const idMatch = props.match(/\bid\s*=\s*["\x27]([^"\x27]+)["\x27]/);
+        if (!idMatch) continue;
+        const id = idMatch[1];
+        const hasAria = /\baria-(?:label|labelledby)\s*=/.test(props);
+        const hasFor =
+          content.includes("htmlFor=\"" + id + "\"") ||
+          content.includes("htmlFor=\x27" + id + "\x27") ||
+          content.includes("htmlFor={\"" + id + "\"}") ||
+          content.includes("htmlFor={\x27" + id + "\x27}");
+        if (!hasAria && !hasFor) {
+          bad.push(full + ": <" + m[1] + " id=\"" + id + "\"> missing matching htmlFor or aria-label/aria-labelledby");
+        }
+      }
+    }
+  }
+}
+walk("src");
+if (bad.length > 0) {
+  console.error("Form inputs with literal id must be paired with htmlFor or aria-label/aria-labelledby:\n  " + bad.join("\n  "));
+  process.exit(1);
+}
+'
+
 # 7. 前端业务模块未使用导出（死导出）检查
 node scripts/check-unused-exports.mjs
 
@@ -121,8 +158,12 @@ node scripts/check-comments.mjs
 # 9.1 发版元数据模块自检（SemVer 2.0.0 校验、版本序比较与 CHANGELOG 切分）
 node scripts/lib/release-meta.mjs --self-test
 
-# 9.2 前后端 API 契约只读审计脚本自检（零磁盘 IO 解析器回归防护）
+# 9.2 前后端 API 契约只读审计门禁（自检解析器 + 全仓严格校验未引用接口与未豁免未消费响应字段）
 node scripts/audit-api-contract.mjs --self-test
+node scripts/audit-api-contract.mjs --strict
+
+# 9.3 临时免登录 UI 预览运行器解析逻辑自检
+node scripts/run-ui-preview.mjs --self-test
 
 # 10. Go 后端跨表直接访问门禁（使用 .Table("...") 须同行标注 `// cross-table:` 说明事务意图，防止静默越界或重复查库）
 if grep -rnE --include='*.go' --exclude='*_test.go' '\.Table\("' backend/internal/ | grep -v '// cross-table:'; then

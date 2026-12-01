@@ -1,8 +1,54 @@
+import { type LucideIcon, MonitorIcon, MoonIcon, SunIcon } from 'lucide-react';
 import { create } from 'zustand';
 import { DARK_THEME_COLOR, LIGHT_THEME_COLOR, THEME_STORAGE_KEY } from '@/scripts/theme-boot-script';
 
-export type ThemeMode = 'light' | 'dark' | 'system';
+type ThemeMode = 'light' | 'dark' | 'system';
 type ResolvedTheme = 'light' | 'dark';
+
+interface ThemeModeOption {
+  readonly value: ThemeMode;
+  readonly label: string;
+  readonly description: string;
+  readonly commandLabel: string;
+  readonly commandHint: string;
+  readonly keywords: string;
+  readonly icon: LucideIcon;
+}
+
+/** 主题模式单一元数据事实来源，统一供顶部切换器、设置页外观卡与快捷命令面板复用。 */
+export const THEME_MODE_OPTIONS: ReadonlyArray<ThemeModeOption> = [
+  {
+    value: 'light',
+    label: '浅色模式',
+    description: '温暖明亮，适合白天浏览。',
+    commandLabel: '切换为浅色模式',
+    commandHint: '白天温暖暖米白',
+    keywords: '浅色 明亮 亮色 主题 theme light',
+    icon: SunIcon,
+  },
+  {
+    value: 'dark',
+    label: '深色护眼',
+    description: '柔和暗调，夜间喂奶不刺眼。',
+    commandLabel: '切换为深色护眼模式',
+    commandHint: '夜间喂奶不刺眼',
+    keywords: '深色 暗色 夜间 护眼 主题 theme dark',
+    icon: MoonIcon,
+  },
+  {
+    value: 'system',
+    label: '跟随系统',
+    description: '随设备系统深浅色自动切换。',
+    commandLabel: '外观跟随系统',
+    commandHint: '自动适配深浅色',
+    keywords: '系统 自动 主题 theme system',
+    icon: MonitorIcon,
+  },
+];
+
+export const THEME_MODE_LABELS: Readonly<Record<ThemeMode, string>> = Object.fromEntries(
+  THEME_MODE_OPTIONS.map((option) => [option.value, option.label]),
+) as Record<ThemeMode, string>;
 
 function readStoredThemeMode(): ThemeMode {
   if (typeof window === 'undefined') return 'system';

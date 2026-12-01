@@ -1,7 +1,6 @@
 package main
 
 import (
-	"errors"
 	"fmt"
 
 	"github.com/spf13/cobra"
@@ -22,24 +21,8 @@ func formatVersionString() string {
 }
 
 func newVersionCommand() *cobra.Command {
-	cmd := &cobra.Command{
-		Use:   "version",
-		Short: "显示 BabyLog 版本与构建信息",
-		Args: func(_ *cobra.Command, args []string) error {
-			if len(args) != 0 {
-				return errors.New(versionUsage)
-			}
-			return nil
-		},
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			_, _ = fmt.Fprintln(cmd.OutOrStdout(), formatVersionString())
-			return nil
-		},
-	}
-
-	cmd.SetFlagErrorFunc(func(_ *cobra.Command, _ error) error {
-		return errors.New(versionUsage)
+	return newLeafCommand("version", "显示 BabyLog 版本与构建信息", versionUsage, func(cmd *cobra.Command) error {
+		_, _ = fmt.Fprintln(cmd.OutOrStdout(), formatVersionString())
+		return nil
 	})
-
-	return cmd
 }

@@ -4,8 +4,6 @@ import {
   AlertCircle,
   CheckIcon,
   CopyIcon,
-  Eye,
-  EyeOff,
   KeyRound,
   PlusIcon,
   RefreshCw,
@@ -18,6 +16,7 @@ import {
 } from 'lucide-react';
 import { type FormEvent, useEffect, useState } from 'react';
 import { DeleteConfirmDialog } from '@/components/delete-confirm-dialog';
+import { PasswordInput } from '@/components/password-input';
 import { Alert, AlertTitle } from '@/components/ui/alert';
 import { Avatar, AvatarFallback } from '@/components/ui/avatar';
 import { Badge } from '@/components/ui/badge';
@@ -27,19 +26,21 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 import { Empty, EmptyActions, EmptyDescription, EmptyMedia, EmptyTitle } from '@/components/ui/empty';
 import { Field, FieldError, FieldGroup, FieldLabel } from '@/components/ui/field';
 import { Input } from '@/components/ui/input';
-import { InputGroup, InputGroupAddon, InputGroupInput } from '@/components/ui/input-group';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Spinner } from '@/components/ui/spinner';
 import { toast } from '@/components/ui/toast';
 import {
+  type AdminCreateUserValidationErrors,
   type AdminUserSummary,
   generateTemporaryPassword,
   useAdminUsersQuery,
   useCreateAdminUserMutation,
   useResetAdminUserPasswordMutation,
   useSetAdminUserDisabledMutation,
+  validateAdminCreateUserForm,
+  validateAdminResetPassword,
 } from '@/lib/admin-users';
-import { PASSWORD_MAX_LENGTH, PASSWORD_MIN_LENGTH, USERNAME_MAX_LENGTH } from '@/lib/auth';
+import { PASSWORD_MIN_LENGTH, USERNAME_MAX_LENGTH } from '@/lib/auth';
 import { getInitials } from '@/lib/utils';
 import { useAuthStore } from '@/stores/auth';
 
@@ -166,31 +167,18 @@ function TemporaryPasswordField({
           随机生成
         </Button>
       </div>
-      <InputGroup className="h-10">
-        <InputGroupInput
-          id={id}
-          type={visible ? 'text' : 'password'}
-          value={value}
-          disabled={disabled}
-          aria-invalid={Boolean(error)}
-          placeholder={placeholder}
-          className="font-mono"
-          onChange={(event) => onChange(event.target.value)}
-        />
-        <InputGroupAddon align="inline-end">
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon-sm"
-            disabled={disabled}
-            aria-label={visible ? '隐藏临时密码' : '显示临时密码'}
-            aria-pressed={visible}
-            onClick={onToggleVisible}
-          >
-            {visible ? <EyeOff className="size-4" /> : <Eye className="size-4" />}
-          </Button>
-        </InputGroupAddon>
-      </InputGroup>
+      <PasswordInput
+        id={id}
+        value={value}
+        visible={visible}
+        onVisibleChange={onToggleVisible}
+        disabled={disabled}
+        aria-invalid={Boolean(error)}
+        placeholder={placeholder}
+        className="font-mono"
+        toggleLabel="临时密码"
+        onChange={(event) => onChange(event.target.value)}
+      />
       <FieldError>{error}</FieldError>
     </Field>
   );
@@ -211,7 +199,7 @@ function AdminUsersPage() {
   const [createPassword, setCreatePassword] = useState('');
   const [showCreatePassword, setShowCreatePassword] = useState(true);
   const [createError, setCreateError] = useState('');
-  const [createFieldErrors, setCreateFieldErrors] = useState<{ username?: string; password?: string }>({});
+  const [createFieldErrors, setCreateFieldErrors] = useState<AdminCreateUserValidationErrors>({});
   const [createdCredential, setCreatedCredential] = useState<{ username: string; password: string } | null>(null);
 
   // 重置密码弹窗：独立维护 open 与目标快照，避免关闭动画期间标题闪空。
@@ -260,24 +248,8 @@ function AdminUsersPage() {
     event.preventDefault();
     if (createUser.isPending) return;
 
-    const errors: { username?: string; password?: string } = {};
-    const trimmedUsername = createUsername.trim();
-    if (!trimmedUsername) {
-      errors.username = '请输入用户名';
-    } else if (createUsername !== trimmedUsername) {
-      errors.username = '用户名开头和结尾不能有空格';
-    } else if (Array.from(trimmedUsername).length > USERNAME_MAX_LENGTH) {
-      errors.username = `用户名最多 ${USERNAME_MAX_LENGTH} 个字`;
-    }
-
-    const passLen = Array.from(createPassword).length;
-    if (!createPassword) {
-      errors.password = '请输入初始密码';
-    } else if (passLen < PASSWORD_MIN_LENGTH || passLen > PASSWORD_MAX_LENGTH) {
-      errors.password = `初始密码长度须为 ${PASSWORD_MIN_LENGTH} 至 ${PASSWORD_MAX_LENGTH} 位`;
-    }
-
-    if (errors.username || errors.password) {
+    const { payload, errors } = validateAdminCreateUserForm(createUsername, createPassword);
+    if (!payload) {
       setCreateFieldErrors(errors);
       return;
     }
@@ -285,12 +257,9 @@ function AdminUsersPage() {
     setCreateError('');
     setCreateFieldErrors({});
     try {
-      const created = await createUser.mutateAsync({
-        username: trimmedUsername,
-        password: createPassword,
-      });
+      const created = await createUser.mutateAsync(payload);
       toast.success(`已创建用户 ${created.username}`);
-      setCreatedCredential({ username: created.username, password: createPassword });
+      setCreatedCredential({ username: created.username, password: payload.password });
     } catch (cause) {
       setCreateError(cause instanceof Error ? cause.message : '创建用户失败，请稍后重试。');
     }
@@ -300,13 +269,9 @@ function AdminUsersPage() {
     event.preventDefault();
     if (!resetTarget || resetPassword.isPending) return;
 
-    const passLen = Array.from(resetNewPassword).length;
-    if (!resetNewPassword) {
-      setResetFieldError('请输入新的临时密码');
-      return;
-    }
-    if (passLen < PASSWORD_MIN_LENGTH || passLen > PASSWORD_MAX_LENGTH) {
-      setResetFieldError(`临时密码长度须为 ${PASSWORD_MIN_LENGTH} 至 ${PASSWORD_MAX_LENGTH} 位`);
+    const validationError = validateAdminResetPassword(resetNewPassword);
+    if (validationError) {
+      setResetFieldError(validationError);
       return;
     }
 

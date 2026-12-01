@@ -1,15 +1,19 @@
-// Command check-go-dead-exports 扫描 backend/internal 下的导出函数、方法与类型，
-// 拦截全仓（含测试与各构建标签文件）零引用的孤立导出符号，补齐 staticcheck U1000 仅查未导出符号的盲区。
+// Command check-go-dead-exports 扫描 backend/internal 下的导出符号与导出 Go Doc：
+//  1. 拦截全仓（含测试与各构建标签文件）零引用的导出函数、方法、类型、常量与变量（补齐 staticcheck U1000 仅查未导出符号的盲区）；
+//  2. 拦截 backend/internal 下仅被同包引用的导出顶层函数，防止无跨包调用方的内部助手泄漏为导出 API；
+//  3. 校验导出声明与包注释中的同包 Go Doc `[Symbol]` 链接均指向本包真实存在的导出符号，防止改名或收敛导出面后留下失效文档链接。
 package main
 
 import (
 	"fmt"
 	"go/ast"
+	"go/doc/comment"
 	"go/parser"
 	"go/token"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 )
@@ -29,36 +33,174 @@ var standardInterfaceMethods = map[string]bool{
 	"Value":         true,
 }
 
-type exportedFunc struct {
-	kind    string
-	pkg     string
-	name    string
-	pos     string
-	namePos token.Pos
+// goPredeclaredIdents 为 Go 语言预声明类型、常量与内置函数名，允许出现在 Go Doc 链接中。
+var goPredeclaredIdents = map[string]bool{
+	"any": true, "append": true, "bool": true, "byte": true, "cap": true,
+	"clear": true, "close": true, "comparable": true, "complex": true,
+	"complex64": true, "complex128": true, "copy": true, "delete": true,
+	"error": true, "false": true, "float32": true, "float64": true,
+	"imag": true, "int": true, "int8": true, "int16": true, "int32": true,
+	"int64": true, "iota": true, "len": true, "make": true, "max": true,
+	"min": true, "new": true, "nil": true, "panic": true, "print": true,
+	"println": true, "real": true, "recover": true, "rune": true,
+	"string": true, "true": true, "uint": true, "uint8": true, "uint16": true,
+	"uint32": true, "uint64": true, "uintptr": true,
 }
 
-func findDeadExports(backendRoot string) ([]exportedFunc, error) {
+type exportedDecl struct {
+	kind   string
+	pkg    string
+	pkgDir string
+	pkgKey string
+	name   string
+	pos    string
+	reason string
+}
+
+type exportedDocEntry struct {
+	pkgDir string
+	pkg    string
+	owner  string
+	pos    string
+	text   string
+}
+
+type brokenDocLink struct {
+	pos    string
+	owner  string
+	target string
+}
+
+type scanResult struct {
+	deadExports     []exportedDecl
+	internalOnly    []exportedDecl
+	brokenDocLinks  []brokenDocLink
+}
+
+func receiverTypeName(expr ast.Expr) string {
+	switch t := expr.(type) {
+	case *ast.Ident:
+		return t.Name
+	case *ast.StarExpr:
+		return receiverTypeName(t.X)
+	case *ast.IndexExpr:
+		return receiverTypeName(t.X)
+	case *ast.IndexListExpr:
+		return receiverTypeName(t.X)
+	default:
+		return ""
+	}
+}
+
+// plainBracketRefRe 匹配 Go Doc 段落纯文本中形如 `[unexported]` 或 `[*unexported]` 的方括号引用（排除紧邻标识符的泛型下标如 `slice[string]`）。
+var plainBracketRefRe = regexp.MustCompile(`(?:^|[^A-Za-z0-9_])\[\*?([a-z][A-Za-z0-9_]*)\]`)
+
+func collectDocItems(doc *comment.Doc) ([]*comment.DocLink, []string) {
+	var links []*comment.DocLink
+	var plains []string
+	var walkTexts func(texts []comment.Text)
+	walkTexts = func(texts []comment.Text) {
+		for _, t := range texts {
+			switch v := t.(type) {
+			case *comment.DocLink:
+				links = append(links, v)
+			case comment.Plain:
+				plains = append(plains, string(v))
+			}
+		}
+	}
+	for _, block := range doc.Content {
+		switch b := block.(type) {
+		case *comment.Paragraph:
+			walkTexts(b.Text)
+		case *comment.Heading:
+			walkTexts(b.Text)
+		case *comment.List:
+			for _, item := range b.Items {
+				for _, sub := range item.Content {
+					if p, ok := sub.(*comment.Paragraph); ok {
+						walkTexts(p.Text)
+					}
+				}
+			}
+		}
+	}
+	return links, plains
+}
+
+func isAllUpperASCII(s string) bool {
+	if len(s) < 2 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_') {
+			return false
+		}
+	}
+	return true
+}
+
+func scanBackend(backendRoot string) (scanResult, error) {
 	fset := token.NewFileSet()
 	internalRoot := filepath.Join(backendRoot, "internal")
 
-	var decls []exportedFunc
+	var decls []exportedDecl
+	var docEntries []exportedDocEntry
 	identUses := map[string]int{}
 	selectorUses := map[string]int{}
+	// selectorPkgKeys[name] 记录通过选择器引用 name 的包键（目录:包名），用于判断导出顶层函数是否存在跨包调用。
+	selectorPkgKeys := map[string]map[string]bool{}
+	// pkgExportedTop[pkgDir][name] 记录包内所有非测试导出顶层符号。
+	pkgExportedTop := map[string]map[string]bool{}
+	// pkgUnexportedTop[pkgDir][name] 记录包内所有非测试未导出顶层符号，用于捕获收敛导出面后遗留在导出注释中的 `[unexported]` 断链。
+	pkgUnexportedTop := map[string]map[string]bool{}
+	// pkgExportedMembers[pkgDir][typeName][memberName] 记录导出类型的导出方法与导出字段。
+	pkgExportedMembers := map[string]map[string]map[string]bool{}
+
+	addTopExport := func(pkgDir, name string) {
+		if pkgExportedTop[pkgDir] == nil {
+			pkgExportedTop[pkgDir] = map[string]bool{}
+		}
+		pkgExportedTop[pkgDir][name] = true
+	}
+	addTopUnexported := func(pkgDir, name string) {
+		if pkgUnexportedTop[pkgDir] == nil {
+			pkgUnexportedTop[pkgDir] = map[string]bool{}
+		}
+		pkgUnexportedTop[pkgDir][name] = true
+	}
+	addMemberExport := func(pkgDir, typeName, memberName string) {
+		if pkgExportedMembers[pkgDir] == nil {
+			pkgExportedMembers[pkgDir] = map[string]map[string]bool{}
+		}
+		if pkgExportedMembers[pkgDir][typeName] == nil {
+			pkgExportedMembers[pkgDir][typeName] = map[string]bool{}
+		}
+		pkgExportedMembers[pkgDir][typeName][memberName] = true
+	}
 
 	err := filepath.WalkDir(backendRoot, func(path string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil || d.IsDir() || !strings.HasSuffix(path, ".go") {
 			return walkErr
 		}
-		file, parseErr := parser.ParseFile(fset, path, nil, 0)
+		file, parseErr := parser.ParseFile(fset, path, nil, parser.ParseComments)
 		if parseErr != nil {
 			return fmt.Errorf("parse %s: %w", path, parseErr)
 		}
+
+		fileDir := filepath.Clean(filepath.Dir(path))
+		pkgKey := fileDir + ":" + file.Name.Name
 
 		// 收集本文件内全部标识符与选择器引用（先统记，再在汇总时排除声明节点本身）。
 		ast.Inspect(file, func(n ast.Node) bool {
 			switch node := n.(type) {
 			case *ast.SelectorExpr:
 				selectorUses[node.Sel.Name]++
+				if selectorPkgKeys[node.Sel.Name] == nil {
+					selectorPkgKeys[node.Sel.Name] = map[string]bool{}
+				}
+				selectorPkgKeys[node.Sel.Name][pkgKey] = true
 			case *ast.Ident:
 				identUses[node.Name]++
 			}
@@ -70,80 +212,277 @@ func findDeadExports(backendRoot string) ([]exportedFunc, error) {
 			return nil
 		}
 
+		relPath, _ := filepath.Rel(backendRoot, path)
+		slashRel := filepath.ToSlash(relPath)
+
+		if file.Doc != nil {
+			pos := fset.Position(file.Doc.Pos())
+			docEntries = append(docEntries, exportedDocEntry{
+				pkgDir: fileDir,
+				pkg:    file.Name.Name,
+				owner:  "package " + file.Name.Name,
+				pos:    fmt.Sprintf("%s:%d", slashRel, pos.Line),
+				text:   file.Doc.Text(),
+			})
+		}
+
 		for _, decl := range file.Decls {
 			switch d := decl.(type) {
 			case *ast.FuncDecl:
 				if !d.Name.IsExported() {
+					if d.Recv == nil && d.Name.Name != "init" {
+						addTopUnexported(fileDir, d.Name.Name)
+					}
 					continue
 				}
-				if d.Recv != nil && standardInterfaceMethods[d.Name.Name] {
-					continue
+				if d.Recv != nil {
+					recvName := receiverTypeName(d.Recv.List[0].Type)
+					if ast.IsExported(recvName) {
+						addMemberExport(fileDir, recvName, d.Name.Name)
+						if d.Doc != nil {
+							pos := fset.Position(d.Doc.Pos())
+							docEntries = append(docEntries, exportedDocEntry{
+								pkgDir: fileDir,
+								pkg:    file.Name.Name,
+								owner:  recvName + "." + d.Name.Name,
+								pos:    fmt.Sprintf("%s:%d", slashRel, pos.Line),
+								text:   d.Doc.Text(),
+							})
+						}
+					}
+					if standardInterfaceMethods[d.Name.Name] {
+						continue
+					}
+				} else {
+					addTopExport(fileDir, d.Name.Name)
+					if d.Doc != nil {
+						pos := fset.Position(d.Doc.Pos())
+						docEntries = append(docEntries, exportedDocEntry{
+							pkgDir: fileDir,
+							pkg:    file.Name.Name,
+							owner:  d.Name.Name,
+							pos:    fmt.Sprintf("%s:%d", slashRel, pos.Line),
+							text:   d.Doc.Text(),
+						})
+					}
 				}
 				kind := "func"
 				if d.Recv != nil {
 					kind = "method"
 				}
-				relPath, _ := filepath.Rel(backendRoot, path)
 				pos := fset.Position(d.Pos())
-				decls = append(decls, exportedFunc{
-					kind:    kind,
-					pkg:     file.Name.Name,
-					name:    d.Name.Name,
-					pos:     fmt.Sprintf("%s:%d", filepath.ToSlash(relPath), pos.Line),
-					namePos: d.Name.Pos(),
+				decls = append(decls, exportedDecl{
+					kind:   kind,
+					pkg:    file.Name.Name,
+					pkgDir: fileDir,
+					pkgKey: pkgKey,
+					name:   d.Name.Name,
+					pos:    fmt.Sprintf("%s:%d", slashRel, pos.Line),
 				})
 			case *ast.GenDecl:
-				if d.Tok != token.TYPE {
-					continue
-				}
-				relPath, _ := filepath.Rel(backendRoot, path)
-				for _, spec := range d.Specs {
-					ts, ok := spec.(*ast.TypeSpec)
-					if !ok || !ts.Name.IsExported() {
-						continue
+				switch d.Tok {
+				case token.TYPE:
+					for _, spec := range d.Specs {
+						ts, ok := spec.(*ast.TypeSpec)
+						if !ok {
+							continue
+						}
+						if !ts.Name.IsExported() {
+							addTopUnexported(fileDir, ts.Name.Name)
+							continue
+						}
+						addTopExport(fileDir, ts.Name.Name)
+						if st, ok := ts.Type.(*ast.StructType); ok && st.Fields != nil {
+							for _, field := range st.Fields.List {
+								for _, fn := range field.Names {
+									if fn.IsExported() {
+										addMemberExport(fileDir, ts.Name.Name, fn.Name)
+									}
+								}
+							}
+						}
+						docGroup := ts.Doc
+						if docGroup == nil && len(d.Specs) == 1 {
+							docGroup = d.Doc
+						}
+						if docGroup != nil {
+							pos := fset.Position(docGroup.Pos())
+							docEntries = append(docEntries, exportedDocEntry{
+								pkgDir: fileDir,
+								pkg:    file.Name.Name,
+								owner:  ts.Name.Name,
+								pos:    fmt.Sprintf("%s:%d", slashRel, pos.Line),
+								text:   docGroup.Text(),
+							})
+						}
+						pos := fset.Position(ts.Pos())
+						decls = append(decls, exportedDecl{
+							kind:   "type",
+							pkg:    file.Name.Name,
+							pkgDir: fileDir,
+							pkgKey: pkgKey,
+							name:   ts.Name.Name,
+							pos:    fmt.Sprintf("%s:%d", slashRel, pos.Line),
+						})
 					}
-					pos := fset.Position(ts.Pos())
-					decls = append(decls, exportedFunc{
-						kind:    "type",
-						pkg:     file.Name.Name,
-						name:    ts.Name.Name,
-						pos:     fmt.Sprintf("%s:%d", filepath.ToSlash(relPath), pos.Line),
-						namePos: ts.Name.Pos(),
-					})
+				case token.CONST, token.VAR:
+					kind := "const"
+					if d.Tok == token.VAR {
+						kind = "var"
+					}
+					hasExportedSpec := false
+					for _, spec := range d.Specs {
+						vs, ok := spec.(*ast.ValueSpec)
+						if !ok {
+							continue
+						}
+						for _, nameIdent := range vs.Names {
+							if !nameIdent.IsExported() {
+								if nameIdent.Name != "_" {
+									addTopUnexported(fileDir, nameIdent.Name)
+								}
+								continue
+							}
+							hasExportedSpec = true
+							addTopExport(fileDir, nameIdent.Name)
+							pos := fset.Position(nameIdent.Pos())
+							decls = append(decls, exportedDecl{
+								kind:   kind,
+								pkg:    file.Name.Name,
+								pkgDir: fileDir,
+								pkgKey: pkgKey,
+								name:   nameIdent.Name,
+								pos:    fmt.Sprintf("%s:%d", slashRel, pos.Line),
+							})
+							if vs.Doc != nil {
+								docPos := fset.Position(vs.Doc.Pos())
+								docEntries = append(docEntries, exportedDocEntry{
+									pkgDir: fileDir,
+									pkg:    file.Name.Name,
+									owner:  nameIdent.Name,
+									pos:    fmt.Sprintf("%s:%d", slashRel, docPos.Line),
+									text:   vs.Doc.Text(),
+								})
+							}
+						}
+					}
+					if hasExportedSpec && d.Doc != nil {
+						docPos := fset.Position(d.Doc.Pos())
+						docEntries = append(docEntries, exportedDocEntry{
+							pkgDir: fileDir,
+							pkg:    file.Name.Name,
+							owner:  kind + " block",
+							pos:    fmt.Sprintf("%s:%d", slashRel, docPos.Line),
+							text:   d.Doc.Text(),
+						})
+					}
 				}
 			}
 		}
 		return nil
 	})
 	if err != nil {
-		return nil, err
+		return scanResult{}, err
 	}
 
-	// 统计同名顶层函数/类型声明次数，确保同一名称在多包声明时精确扣除声明节点本身。
+	// 统计同名顶层声明次数，确保同一名称在多包声明时精确扣除声明节点本身。
 	topDeclCounts := map[string]int{}
 	for _, d := range decls {
-		if d.kind == "func" || d.kind == "type" {
+		if d.kind != "method" {
 			topDeclCounts[d.name]++
 		}
 	}
 
-	var dead []exportedFunc
+	var res scanResult
 	for _, d := range decls {
 		if d.kind == "method" {
 			if selectorUses[d.name] == 0 {
-				dead = append(dead, d)
+				res.deadExports = append(res.deadExports, d)
 			}
 			continue
 		}
-		// 顶层导出函数或类型：总 Ident 计数扣除自身声明节点后为 0 即全仓零引用。
+		// 顶层导出函数、类型、常量或变量：总 Ident 计数扣除自身声明节点后为 0 即全仓零引用。
 		if identUses[d.name]-topDeclCounts[d.name] <= 0 {
-			dead = append(dead, d)
+			res.deadExports = append(res.deadExports, d)
+			continue
+		}
+		// 导出顶层函数还须具备至少一处跨包选择器引用（排除 integration 测试辅助包）。
+		if d.kind == "func" && d.pkg != "integration" {
+			hasExternalUse := false
+			for key := range selectorPkgKeys[d.name] {
+				if key != d.pkgKey {
+					hasExternalUse = true
+					break
+				}
+			}
+			if !hasExternalUse {
+				d.reason = "only referenced inside its own package"
+				res.internalOnly = append(res.internalOnly, d)
+			}
 		}
 	}
-	slices.SortFunc(dead, func(a, b exportedFunc) int {
+
+	// 校验所有导出声明与包注释中的同包 Go Doc `[Symbol]` 链接均指向本包真实存在的导出符号。
+	docParser := comment.Parser{
+		LookupSym: func(recv, name string) bool {
+			return name != ""
+		},
+	}
+	for _, entry := range docEntries {
+		parsed := docParser.Parse(entry.text)
+		docLinks, plainTexts := collectDocItems(parsed)
+		for _, dl := range docLinks {
+			if dl.ImportPath != "" {
+				continue
+			}
+			if dl.Recv != "" {
+				if !pkgExportedTop[entry.pkgDir][dl.Recv] || !pkgExportedMembers[entry.pkgDir][dl.Recv][dl.Name] {
+					res.brokenDocLinks = append(res.brokenDocLinks, brokenDocLink{
+						pos:    entry.pos,
+						owner:  entry.owner,
+						target: fmt.Sprintf("[%s.%s]", dl.Recv, dl.Name),
+					})
+				}
+				continue
+			}
+			if goPredeclaredIdents[dl.Name] || isAllUpperASCII(dl.Name) {
+				continue
+			}
+			if !pkgExportedTop[entry.pkgDir][dl.Name] {
+				res.brokenDocLinks = append(res.brokenDocLinks, brokenDocLink{
+					pos:    entry.pos,
+					owner:  entry.owner,
+					target: fmt.Sprintf("[%s]", dl.Name),
+				})
+			}
+		}
+		for _, plain := range plainTexts {
+			for _, m := range plainBracketRefRe.FindAllStringSubmatch(plain, -1) {
+				sym := m[1]
+				if pkgUnexportedTop[entry.pkgDir][sym] {
+					res.brokenDocLinks = append(res.brokenDocLinks, brokenDocLink{
+						pos:    entry.pos,
+						owner:  entry.owner,
+						target: fmt.Sprintf("[%s]", sym),
+					})
+				}
+			}
+		}
+	}
+
+	slices.SortFunc(res.deadExports, func(a, b exportedDecl) int {
 		return strings.Compare(a.pos, b.pos)
 	})
-	return dead, nil
+	slices.SortFunc(res.internalOnly, func(a, b exportedDecl) int {
+		return strings.Compare(a.pos, b.pos)
+	})
+	slices.SortFunc(res.brokenDocLinks, func(a, b brokenDocLink) int {
+		if cmp := strings.Compare(a.pos, b.pos); cmp != 0 {
+			return cmp
+		}
+		return strings.Compare(a.target, b.target)
+	})
+	return res, nil
 }
 
 func runSelfTest() error {
@@ -154,15 +493,32 @@ func runSelfTest() error {
 	defer func() { _ = os.RemoveAll(tmpDir) }()
 
 	files := map[string]string{
-		"internal/demo/demo.go": `package demo
-type Store struct{}
+		"internal/demo/demo.go": `// Package demo 演示导出符号与 [UsedFunc] 及 [Store.UsedMethod] 链接校验。
+package demo
+
+const (
+	UsedConst = 1
+	DeadConst = 2
+)
+
+var DeadVar = "unused"
+
+type Store struct {
+	VisibleField string
+}
 type UsedType struct{}
 type DeadType struct{}
 func (Store) TableName() string { return "demo" }
-func (s *Store) UsedMethod() {}
+
+// UsedMethod 演示有效链接 [UsedConst]、[Store.VisibleField]、空数组 [] 与失效链接 [unexportedHelper]。
+func (s *Store) UsedMethod() { _ = UsedConst; InternalOnlyFunc() }
 func (s *Store) DeadMethod() {}
-func UsedFunc() {}
+
+// UsedFunc 演示指向不存在成员的失效链接 [Store.MissingMethod]。
+func UsedFunc() { unexportedHelper() }
 func DeadFunc() {}
+func InternalOnlyFunc() {}
+func unexportedHelper() {}
 `,
 		"cmd/app/main.go": `package main
 import "example/internal/demo"
@@ -184,18 +540,37 @@ func main() {
 		}
 	}
 
-	dead, err := findDeadExports(tmpDir)
+	res, err := scanBackend(tmpDir)
 	if err != nil {
 		return err
 	}
-	var got []string
-	for _, d := range dead {
-		got = append(got, d.kind+":"+d.name)
+	var gotDead []string
+	for _, d := range res.deadExports {
+		gotDead = append(gotDead, d.kind+":"+d.name)
 	}
-	slices.Sort(got)
-	want := []string{"func:DeadFunc", "method:DeadMethod", "type:DeadType"}
-	if !slices.Equal(got, want) {
-		return fmt.Errorf("self-test mismatch: got %v, want %v", got, want)
+	slices.Sort(gotDead)
+	wantDead := []string{"const:DeadConst", "func:DeadFunc", "method:DeadMethod", "type:DeadType", "var:DeadVar"}
+	if !slices.Equal(gotDead, wantDead) {
+		return fmt.Errorf("self-test deadExports mismatch: got %v, want %v", gotDead, wantDead)
+	}
+
+	var gotInternal []string
+	for _, d := range res.internalOnly {
+		gotInternal = append(gotInternal, d.kind+":"+d.name)
+	}
+	wantInternal := []string{"func:InternalOnlyFunc"}
+	if !slices.Equal(gotInternal, wantInternal) {
+		return fmt.Errorf("self-test internalOnly mismatch: got %v, want %v", gotInternal, wantInternal)
+	}
+
+	var gotBroken []string
+	for _, b := range res.brokenDocLinks {
+		gotBroken = append(gotBroken, b.owner+"->"+b.target)
+	}
+	slices.Sort(gotBroken)
+	wantBroken := []string{"Store.UsedMethod->[unexportedHelper]", "UsedFunc->[Store.MissingMethod]"}
+	if !slices.Equal(gotBroken, wantBroken) {
+		return fmt.Errorf("self-test brokenDocLinks mismatch: got %v, want %v", gotBroken, wantBroken)
 	}
 	return nil
 }
@@ -213,16 +588,34 @@ func main() {
 	if len(os.Args) > 1 {
 		backendRoot = os.Args[1]
 	}
-	dead, err := findDeadExports(backendRoot)
+	res, err := scanBackend(backendRoot)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "check-go-dead-exports error: %v\n", err)
 		os.Exit(1)
 	}
-	if len(dead) > 0 {
-		fmt.Fprintln(os.Stderr, "Found unreferenced exported Go functions/methods/types in backend/internal/ (delete or unexport):")
-		for _, d := range dead {
+	failed := false
+	if len(res.deadExports) > 0 {
+		failed = true
+		fmt.Fprintln(os.Stderr, "Found unreferenced exported Go symbols in backend/internal/ (delete or unexport):")
+		for _, d := range res.deadExports {
 			fmt.Fprintf(os.Stderr, "  %s - %s %s.%s\n", d.pos, d.kind, d.pkg, d.name)
 		}
+	}
+	if len(res.internalOnly) > 0 {
+		failed = true
+		fmt.Fprintln(os.Stderr, "Found exported Go functions in backend/internal/ with no external-package callers (unexport them):")
+		for _, d := range res.internalOnly {
+			fmt.Fprintf(os.Stderr, "  %s - %s %s.%s\n", d.pos, d.kind, d.pkg, d.name)
+		}
+	}
+	if len(res.brokenDocLinks) > 0 {
+		failed = true
+		fmt.Fprintln(os.Stderr, "Found broken Go Doc [Symbol] links in exported comments (update or remove brackets):")
+		for _, b := range res.brokenDocLinks {
+			fmt.Fprintf(os.Stderr, "  %s - %s references %s\n", b.pos, b.owner, b.target)
+		}
+	}
+	if failed {
 		os.Exit(1)
 	}
 }

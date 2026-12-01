@@ -85,7 +85,7 @@ type resolvedQuery struct {
 	catSet     map[records.WindowCategory]bool
 }
 
-func (s *Service) resolveQuery(params Params, loc *time.Location) (resolvedQuery, error) {
+func resolveQuery(params Params, now time.Time, loc *time.Location) (resolvedQuery, error) {
 	daysRaw := strings.TrimSpace(params.DaysRaw)
 	startRaw := strings.TrimSpace(params.StartRaw)
 	endRaw := strings.TrimSpace(params.EndRaw)
@@ -121,7 +121,7 @@ func (s *Service) resolveQuery(params Params, loc *time.Location) (resolvedQuery
 			}
 			days = parsed
 		}
-		todayStart, _ := timeutil.LocalDayBounds(s.now(), loc)
+		todayStart, _ := timeutil.LocalDayBounds(now, loc)
 		startDay = todayStart.AddDate(0, 0, -(days - 1))
 		endDay = todayStart
 	}
@@ -180,12 +180,9 @@ func (s *Service) BuildXLSX(ctx context.Context, params Params) (*Result, error)
 	if params.BabyID <= 0 {
 		return nil, &ValidationError{Message: "无效的宝宝编号"}
 	}
-	loc := params.Loc
-	if loc == nil {
-		loc, _ = timeutil.LoadLocation("")
-	}
+	loc := timeutil.OrDefaultLocation(params.Loc)
 
-	q, err := s.resolveQuery(params, loc)
+	q, err := resolveQuery(params, s.now(), loc)
 	if err != nil {
 		return nil, err
 	}

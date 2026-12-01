@@ -32,7 +32,7 @@ func TestValidateFeeding(t *testing.T) {
 		{Subtype: FeedingSubtypeFormula, AmountML: intPtr(90), RecordedAt: "2026-11-23T10:04:00Z"}, // +4 分钟容忍窗口内
 	}
 	for i, in := range validInputs {
-		if _, err := ValidateFeeding(in, now); err != nil {
+		if _, err := validateFeeding(in, now); err != nil {
 			t.Errorf("valid case %d unexpected error: %v", i, err)
 		}
 	}
@@ -53,7 +53,7 @@ func TestValidateFeeding(t *testing.T) {
 	}
 	for _, tc := range invalidInputs {
 		t.Run(tc.name, func(t *testing.T) {
-			_, err := ValidateFeeding(tc.in, now)
+			_, err := validateFeeding(tc.in, now)
 			assertValidationErr(t, tc.name, err)
 		})
 	}
@@ -62,7 +62,7 @@ func TestValidateFeeding(t *testing.T) {
 func TestValidateSleep(t *testing.T) {
 	now := time.Date(2026, 11, 23, 10, 0, 0, 0, time.UTC)
 
-	_, dur, err := ValidateSleep(SleepInput{
+	_, dur, err := validateSleep(SleepInput{
 		Subtype:   SleepSubtypeNap,
 		StartedAt: "2026-11-23T08:00:00Z",
 		EndedAt:   "2026-11-23T08:45:00Z",
@@ -86,7 +86,7 @@ func TestValidateSleep(t *testing.T) {
 	}
 	for _, tc := range invalid {
 		t.Run(tc.name, func(t *testing.T) {
-			_, _, err := ValidateSleep(tc.in, now)
+			_, _, err := validateSleep(tc.in, now)
 			assertValidationErr(t, tc.name, err)
 		})
 	}
@@ -97,7 +97,7 @@ func TestValidateCare(t *testing.T) {
 	ts := "2026-11-23T09:30:00Z"
 
 	// 纯嘘嘘自动忽略性状字段
-	peeOut, err := ValidateCare(CareInput{
+	peeOut, err := validateCare(CareInput{
 		Subtype:          CareSubtypeDiaper,
 		DiaperKind:       strPtr("pee"),
 		StoolConsistency: strPtr("soft"),
@@ -110,7 +110,7 @@ func TestValidateCare(t *testing.T) {
 		t.Errorf("expected nil stool consistency for pee, got %v", *peeOut.StoolConsistency)
 	}
 
-	if _, err := ValidateCare(CareInput{
+	if _, err := validateCare(CareInput{
 		Subtype:          CareSubtypeDiaper,
 		DiaperKind:       strPtr("poop"),
 		StoolConsistency: strPtr("soft"),
@@ -120,11 +120,11 @@ func TestValidateCare(t *testing.T) {
 		t.Fatalf("unexpected poop error: %v", err)
 	}
 
-	if _, err := ValidateCare(CareInput{Subtype: CareSubtypeBath, RecordedAt: ts}, now); err != nil {
+	if _, err := validateCare(CareInput{Subtype: CareSubtypeBath, RecordedAt: ts}, now); err != nil {
 		t.Fatalf("unexpected bath error: %v", err)
 	}
 
-	if _, err := ValidateCare(CareInput{Subtype: CareSubtypeOther, CareTitle: strPtr("剪指甲"), RecordedAt: ts}, now); err != nil {
+	if _, err := validateCare(CareInput{Subtype: CareSubtypeOther, CareTitle: strPtr("剪指甲"), RecordedAt: ts}, now); err != nil {
 		t.Fatalf("unexpected other error: %v", err)
 	}
 
@@ -140,7 +140,7 @@ func TestValidateCare(t *testing.T) {
 	}
 	for _, tc := range invalid {
 		t.Run(tc.name, func(t *testing.T) {
-			_, err := ValidateCare(tc.in, now)
+			_, err := validateCare(tc.in, now)
 			assertValidationErr(t, tc.name, err)
 		})
 	}
@@ -158,7 +158,7 @@ func TestValidateHealth(t *testing.T) {
 		{Subtype: HealthSubtypeTeeth, ToothNote: strPtr("下中切牙（第 1 颗）"), RecordedAt: ts},
 	}
 	for i, in := range valid {
-		if _, err := ValidateHealth(in, now); err != nil {
+		if _, err := validateHealth(in, now); err != nil {
 			t.Errorf("valid health case %d unexpected error: %v", i, err)
 		}
 	}
@@ -177,7 +177,7 @@ func TestValidateHealth(t *testing.T) {
 	}
 	for _, tc := range invalid {
 		t.Run(tc.name, func(t *testing.T) {
-			_, err := ValidateHealth(tc.in, now)
+			_, err := validateHealth(tc.in, now)
 			assertValidationErr(t, tc.name, err)
 		})
 	}
@@ -266,7 +266,7 @@ func TestValidateBatchCreate(t *testing.T) {
 	ts := "2026-11-23T09:30:00Z"
 
 	// 合法混合批次：亲喂 + 瓶喂母乳 + 配方奶 + 合并尿布（含备注裁剪与纯空白归一化）
-	validRes, err := ValidateBatchCreate(BatchCreateInput{
+	validRes, err := validateBatchCreate(BatchCreateInput{
 		Feedings: []FeedingInput{
 			{Subtype: FeedingSubtypeBreast, FeedingMode: strPtr("direct"), BreastSide: strPtr("left"), DurationMin: intPtr(15), RecordedAt: ts, Note: "  月嫂补录  "},
 			{Subtype: FeedingSubtypeBreast, FeedingMode: strPtr("bottle"), AmountML: intPtr(40), RecordedAt: ts, Note: "   "},
@@ -341,11 +341,57 @@ func TestValidateBatchCreate(t *testing.T) {
 
 	for _, tc := range invalidCases {
 		t.Run(tc.name, func(t *testing.T) {
-			_, err := ValidateBatchCreate(tc.in, now)
+			_, err := validateBatchCreate(tc.in, now)
 			assertValidationErr(t, tc.name, err)
 			if err != nil && !strings.Contains(err.Error(), tc.wantSubstr) {
 				t.Errorf("%s: 预期错误包含 %q，实际 %q", tc.name, tc.wantSubstr, err.Error())
 			}
+		})
+	}
+}
+
+func TestParseListPagination(t *testing.T) {
+	validCases := []struct {
+		name       string
+		limitRaw   string
+		offsetRaw  string
+		wantLimit  int
+		wantOffset int
+	}{
+		{"省略参数回退默认值", "", "", defaultListLimit, 0},
+		{"纯空白回退默认值", "  ", " ", defaultListLimit, 0},
+		{"最小与最大合法边界", "1", "0", 1, 0},
+		{"上限分页与非零偏移", "100", "40", maxListLimit, 40},
+		{"带空白的合法数字", " 25 ", " 10 ", 25, 10},
+	}
+	for _, tc := range validCases {
+		t.Run(tc.name, func(t *testing.T) {
+			gotLimit, gotOffset, err := parseListPagination(tc.limitRaw, tc.offsetRaw)
+			if err != nil {
+				t.Fatalf("预期合法分页参数通过，实际报错：%v", err)
+			}
+			if gotLimit != tc.wantLimit || gotOffset != tc.wantOffset {
+				t.Fatalf("预期 (%d, %d)，实际 (%d, %d)", tc.wantLimit, tc.wantOffset, gotLimit, gotOffset)
+			}
+		})
+	}
+
+	invalidCases := []struct {
+		name      string
+		limitRaw  string
+		offsetRaw string
+	}{
+		{"分页大小为0", "0", "0"},
+		{"分页大小为负数", "-5", "0"},
+		{"分页大小超上限", "101", "0"},
+		{"分页大小非数字", "abc", "0"},
+		{"分页偏移量为负数", "20", "-1"},
+		{"分页偏移量非数字", "20", "xyz"},
+	}
+	for _, tc := range invalidCases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, _, err := parseListPagination(tc.limitRaw, tc.offsetRaw)
+			assertValidationErr(t, tc.name, err)
 		})
 	}
 }

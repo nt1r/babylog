@@ -1,6 +1,6 @@
 import { Link } from '@tanstack/react-router';
 import { LogOutIcon, Settings2Icon, UsersIcon } from 'lucide-react';
-import { DeleteConfirmDialog } from '@/components/delete-confirm-dialog';
+import { useLogoutDialog } from '@/components/auth/use-logout-dialog';
 import { Avatar, AvatarFallback } from '@/components/ui/avatar';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -12,13 +12,12 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
-import { useLogoutAction } from '@/hooks/use-logout';
 import { getInitials } from '@/lib/utils';
 import { useAuthStore } from '@/stores/auth';
 
 export function UserMenu() {
   const user = useAuthStore((state) => state.user);
-  const { confirmOpen, setConfirmOpen, pending, confirmLogout } = useLogoutAction();
+  const { openLogout, logoutDialog } = useLogoutDialog();
 
   const username = user?.username ?? '账号';
   const initials = getInitials(username);
@@ -75,22 +74,14 @@ export function UserMenu() {
 
           <DropdownMenuSeparator />
 
-          <DropdownMenuItem variant="destructive" onClick={() => setConfirmOpen(true)}>
+          <DropdownMenuItem variant="destructive" onClick={openLogout}>
             <LogOutIcon className="size-4" />
             退出登录
           </DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>
 
-      <DeleteConfirmDialog
-        open={confirmOpen}
-        onOpenChange={setConfirmOpen}
-        title="确认退出登录？"
-        description="退出后下次访问需要重新输入账号和密码。"
-        confirmLabel={pending ? '正在退出…' : '确认退出'}
-        pending={pending}
-        onConfirm={confirmLogout}
-      />
+      {logoutDialog}
     </>
   );
 }
