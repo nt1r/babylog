@@ -194,3 +194,30 @@ export const useOverlayStore = create<OverlayStoreState>((set) => ({
       exportPreset: INITIAL_EXPORT_PRESET,
     }),
 }));
+
+const NESTED_OVERLAY_SELECTOR =
+  '[data-slot="popover-content"], [data-slot="dialog-content"], [data-slot="alert-dialog-content"]';
+
+const ACTIVE_OVERLAY_SELECTOR = `${NESTED_OVERLAY_SELECTOR}, [data-slot="drawer-popup"], [data-slot="dropdown-menu-content"]`;
+
+/**
+ * 判断当前是否存在任意活跃浮层（优先查全局浮层 Store，再辅以 Base UI 原语 data-slot 检测页面局部弹窗/菜单/Popover），
+ * 供全局快捷键（⌘K / N）防止叠开或打断提交中抽屉。
+ */
+export function hasActiveOverlay(): boolean {
+  if (useOverlayStore.getState().active !== null) return true;
+  if (typeof document === 'undefined') return false;
+  return Boolean(document.querySelector(ACTIVE_OVERLAY_SELECTOR));
+}
+
+/**
+ * 判断当前抽屉上方是否叠开了嵌套子浮层（Popover、Dialog、AlertDialog 或第二层 Drawer），
+ * 供底部抽屉拦截误触发的键盘快捷键。
+ */
+export function hasNestedOverlay(): boolean {
+  if (typeof document === 'undefined') return false;
+  if (document.querySelector(NESTED_OVERLAY_SELECTOR)) {
+    return true;
+  }
+  return document.querySelectorAll('[data-slot="drawer-popup"]').length > 1;
+}

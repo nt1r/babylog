@@ -109,7 +109,6 @@ func TestBuildExportWorkbookValidation(t *testing.T) {
 		t.Fatalf("load shanghai: %v", err)
 	}
 	fixedNow := time.Date(2026, 11, 23, 2, 0, 0, 0, time.UTC)
-	svc := NewService(nil).WithClock(func() time.Time { return fixedNow })
 
 	cases := []struct {
 		name    string
@@ -178,7 +177,7 @@ func TestBuildExportWorkbookValidation(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			q, qErr := svc.resolveQuery(tc.params, shanghai)
+			q, qErr := resolveQuery(tc.params, fixedNow, shanghai)
 			if tc.wantErr != "" {
 				var ve *ValidationError
 				if !errors.As(qErr, &ve) || !strings.Contains(ve.Message, tc.wantErr) {

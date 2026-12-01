@@ -77,7 +77,7 @@ func TestValidateAndNormalize(t *testing.T) {
 
 	for _, tc := range validCases {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := ValidateAndNormalize(tc.in, now, shanghai)
+			got, err := validateAndNormalize(tc.in, now, shanghai)
 			if err != nil {
 				t.Fatalf("unexpected error: %v", err)
 			}
@@ -144,7 +144,7 @@ func TestValidateAndNormalize(t *testing.T) {
 
 	for _, tc := range invalidCases {
 		t.Run(tc.name, func(t *testing.T) {
-			_, err := ValidateAndNormalize(tc.in, now, shanghai)
+			_, err := validateAndNormalize(tc.in, now, shanghai)
 			var valErr *ValidationError
 			if !errors.As(err, &valErr) || strings.TrimSpace(valErr.Message) == "" {
 				t.Errorf("expected non-empty *ValidationError for %s, got %T: %v", tc.name, err, err)

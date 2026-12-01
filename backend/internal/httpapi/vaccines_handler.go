@@ -1,14 +1,11 @@
 package httpapi
 
 import (
-	"errors"
 	"log/slog"
 	"net/http"
-	"time"
 
 	"github.com/gin-gonic/gin"
 
-	"github.com/nt1r/babylog/backend/internal/baby"
 	"github.com/nt1r/babylog/backend/internal/vaccines"
 )
 
@@ -38,42 +35,6 @@ func (h *vaccinesHandler) registerRoutes(group *gin.RouterGroup) {
 	group.DELETE("/:id", h.deleteDose)
 }
 
-// parseBabyTimezoneContext 统一提取中间件注入的宝宝档案上下文与请求 IANA 时区，避免各处理器重复校验样板。
-func parseBabyTimezoneContext(c *gin.Context) (*baby.Profile, *time.Location, bool) {
-	profile, ok := mustBabyProfile(c)
-	if !ok {
-		return nil, nil, false
-	}
-	loc, ok := parseTimezoneQuery(c)
-	if !ok {
-		return nil, nil, false
-	}
-	return profile, loc, true
-}
-
-// handleErr 将 vaccines 领域错误统一映射为中文 HTTP 状态码（400/404/409/500）。
-func (h *vaccinesHandler) handleErr(c *gin.Context, op string, err error) {
-	var valErr *vaccines.ValidationError
-	if errors.As(err, &valErr) {
-		c.JSON(http.StatusBadRequest, gin.H{"error": valErr.Error()})
-		return
-	}
-	if errors.Is(err, vaccines.ErrCannotDeleteNIP) {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
-		return
-	}
-	if errors.Is(err, vaccines.ErrNotFound) {
-		c.JSON(http.StatusNotFound, gin.H{"error": err.Error()})
-		return
-	}
-	if errors.Is(err, vaccines.ErrTemplateAlreadyAdded) {
-		c.JSON(http.StatusConflict, gin.H{"error": err.Error()})
-		return
-	}
-	h.logger.Error(op+" failed", "error", err)
-	c.JSON(http.StatusInternalServerError, gin.H{"error": "服务器暂时无法处理请求"})
-}
-
 // getOverview 处理 GET /api/babies/:babyId/vaccines，按请求时区返回完整疫苗计划与提醒概览（200）。
 func (h *vaccinesHandler) getOverview(c *gin.Context) {
 	profile, loc, ok := parseBabyTimezoneContext(c)
@@ -82,7 +43,7 @@ func (h *vaccinesHandler) getOverview(c *gin.Context) {
 	}
 	overview, err := h.store.GetOverview(c.Request.Context(), profile, loc)
 	if err != nil {
-		h.handleErr(c, "getVaccineOverview", err)
+		writeAPIError(c, h.logger, "getVaccineOverview", err)
 		return
 	}
 	c.JSON(http.StatusOK, overview)
@@ -96,7 +57,7 @@ func (h *vaccinesHandler) getCatalog(c *gin.Context) {
 	}
 	catalog, err := h.store.GetOptionalCatalog(c.Request.Context(), babyID)
 	if err != nil {
-		h.handleErr(c, "getVaccineCatalog", err)
+		writeAPIError(c, h.logger, "getVaccineCatalog", err)
 		return
 	}
 	c.JSON(http.StatusOK, catalog)
@@ -115,7 +76,7 @@ func (h *vaccinesHandler) addFromTemplate(c *gin.Context) {
 	}
 	doses, err := h.store.AddFromTemplate(c.Request.Context(), profile, loc, input)
 	if err != nil {
-		h.handleErr(c, "addVaccineTemplate", err)
+		writeAPIError(c, h.logger, "addVaccineTemplate", err)
 		return
 	}
 	c.JSON(http.StatusCreated, gin.H{"doses": doses})
@@ -134,7 +95,7 @@ func (h *vaccinesHandler) createCustom(c *gin.Context) {
 	}
 	doses, err := h.store.CreateCustom(c.Request.Context(), profile, loc, input)
 	if err != nil {
-		h.handleErr(c, "createCustomVaccine", err)
+		writeAPIError(c, h.logger, "createCustomVaccine", err)
 		return
 	}
 	c.JSON(http.StatusCreated, gin.H{"doses": doses})
@@ -157,7 +118,7 @@ func (h *vaccinesHandler) updateDose(c *gin.Context) {
 	}
 	dose, err := h.store.UpdateDose(c.Request.Context(), profile, id, loc, input)
 	if err != nil {
-		h.handleErr(c, "updateVaccineDose", err)
+		writeAPIError(c, h.logger, "updateVaccineDose", err)
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"dose": dose})
@@ -176,7 +137,7 @@ func (h *vaccinesHandler) batchUpdate(c *gin.Context) {
 	}
 	doses, err := h.store.BatchUpdate(c.Request.Context(), profile, loc, input)
 	if err != nil {
-		h.handleErr(c, "batchUpdateVaccines", err)
+		writeAPIError(c, h.logger, "batchUpdateVaccines", err)
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"doses": doses})
@@ -189,7 +150,7 @@ func (h *vaccinesHandler) deleteTemplate(c *gin.Context) {
 		return
 	}
 	if err := h.store.DeleteTemplate(c.Request.Context(), babyID, c.Param("code")); err != nil {
-		h.handleErr(c, "deleteVaccineTemplate", err)
+		writeAPIError(c, h.logger, "deleteVaccineTemplate", err)
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"deleted": true})
@@ -206,7 +167,7 @@ func (h *vaccinesHandler) deleteDose(c *gin.Context) {
 		return
 	}
 	if err := h.store.DeleteDose(c.Request.Context(), babyID, id); err != nil {
-		h.handleErr(c, "deleteVaccineDose", err)
+		writeAPIError(c, h.logger, "deleteVaccineDose", err)
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"deleted": true})

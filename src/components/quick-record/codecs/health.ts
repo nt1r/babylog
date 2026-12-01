@@ -3,7 +3,7 @@ import { type CategoryBuildResult, validateNotFutureTimestamp, validateRecordNot
 import type { HealthInput, HealthRecord, MedicinePreset, SmartDefaults } from '@/lib/records';
 import { combineLocalDateTimeToISO } from '@/lib/time';
 
-/** 体温合法区间与步进配置（与后端 records.MinTemperatureC / MaxTemperatureC 对齐）。 */
+/** 体温合法区间与步进配置（与后端 records 包 34.0–43.0 ℃ 校验边界对齐）。 */
 export const HEALTH_BOUNDS = {
   tempMin: 34.0,
   tempMax: 43.0,

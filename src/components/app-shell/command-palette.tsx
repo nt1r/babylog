@@ -6,16 +6,12 @@ import {
   CornerDownLeft,
   FileSpreadsheet,
   HeartPulse,
-  type LucideIcon,
   Milk,
-  MonitorIcon,
-  MoonIcon,
   MoonStar,
   Pill,
   Ruler,
   Search,
   Sparkles,
-  SunIcon,
   Thermometer,
   Utensils,
 } from 'lucide-react';
@@ -24,48 +20,12 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 import { Kbd } from '@/components/ui/kbd';
 import { toast } from '@/components/ui/toast';
 import { useActiveBabyId } from '@/lib/baby';
+import { type CommandActionItem, filterCommandItems, groupCommandItems, isEditableTarget } from '@/lib/commands';
 import { cn } from '@/lib/utils';
 import { getVisibleNavGroups, openContextualCreate } from '@/navigation/menu';
 import { useAuthStore } from '@/stores/auth';
-import { useOverlayStore } from '@/stores/overlays';
-import { usePreferencesStore } from '@/stores/preferences';
-
-interface CommandActionItem {
-  readonly id: string;
-  readonly group: '快速记录' | '页面导航' | '外观主题';
-  readonly label: string;
-  readonly hint?: string;
-  readonly keywords: string;
-  readonly icon: LucideIcon;
-  readonly run: () => void;
-}
-
-const GROUP_ORDER: ReadonlyArray<CommandActionItem['group']> = ['快速记录', '页面导航', '外观主题'];
-
-function isEditableTarget(target: EventTarget | null): boolean {
-  if (!(target instanceof HTMLElement)) return false;
-  const tag = target.tagName;
-  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
-  if (target.isContentEditable) return true;
-  return Boolean(target.closest('[contenteditable="true"], [role="textbox"]'));
-}
-
-// 优先经统一全局浮层 Store 拦截已打开的全局抽屉/弹窗，再辅以 UI 原语 data-slot 检测页面局部浮层（如疫苗详情、删除确认、Popover、下拉菜单），
-// 防止全局快捷键叠开或打断提交中抽屉。
-function hasOpenOverlay(): boolean {
-  if (useOverlayStore.getState().active !== null) return true;
-  return Boolean(
-    document.querySelector(
-      '[data-slot="dialog-content"], [data-slot="alert-dialog-content"], [data-slot="drawer-popup"], [data-slot="popover-content"], [data-slot="dropdown-menu-content"]',
-    ),
-  );
-}
-
-/** 判断当前操作系统是否使用 ⌘ 修饰键，供头部触发按钮与弹窗底部提示保持一致。 */
-export function getShortcutModifierSymbol(): string {
-  if (typeof navigator === 'undefined') return 'Ctrl';
-  return /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent) ? '⌘' : 'Ctrl';
-}
+import { hasActiveOverlay, useOverlayStore } from '@/stores/overlays';
+import { THEME_MODE_OPTIONS, usePreferencesStore } from '@/stores/preferences';
 
 /**
  * 全局快捷命令面板（⌘K / Ctrl+K）与轻量单键快捷记一笔（N）：
@@ -99,14 +59,14 @@ export function CommandPalette() {
       const mod = event.metaKey || event.ctrlKey;
 
       if (mod && key === 'k') {
-        if (!open && hasOpenOverlay()) return;
+        if (!open && hasActiveOverlay()) return;
         event.preventDefault();
         toggle();
         return;
       }
 
       if (!mod && !event.altKey && !event.shiftKey && key === 'n') {
-        if (activeBabyId === null || isEditableTarget(event.target) || hasOpenOverlay()) return;
+        if (activeBabyId === null || isEditableTarget(event.target) || hasActiveOverlay()) return;
         event.preventDefault();
         openContextualCreate(pathname);
       }
@@ -250,44 +210,18 @@ export function CommandPalette() {
       })),
     );
 
-    const themeItems: CommandActionItem[] = [
-      {
-        id: 'theme-light',
-        group: '外观主题',
-        label: '切换为浅色模式',
-        hint: '白天温暖暖米白',
-        keywords: '浅色 明亮 亮色 主题 theme light',
-        icon: SunIcon,
-        run: () => {
-          setThemeMode('light');
-          toast.success('已切换为浅色模式');
-        },
+    const themeItems: CommandActionItem[] = THEME_MODE_OPTIONS.map((option) => ({
+      id: `theme-${option.value}`,
+      group: '外观主题',
+      label: option.commandLabel,
+      hint: option.commandHint,
+      keywords: option.keywords,
+      icon: option.icon,
+      run: () => {
+        setThemeMode(option.value);
+        toast.success(`已切换为${option.label}`);
       },
-      {
-        id: 'theme-dark',
-        group: '外观主题',
-        label: '切换为深色护眼模式',
-        hint: '夜间喂奶不刺眼',
-        keywords: '深色 暗色 夜间 护眼 主题 theme dark',
-        icon: MoonIcon,
-        run: () => {
-          setThemeMode('dark');
-          toast.success('已切换为深色护眼');
-        },
-      },
-      {
-        id: 'theme-system',
-        group: '外观主题',
-        label: '外观跟随系统',
-        hint: '自动适配深浅色',
-        keywords: '系统 自动 主题 theme system',
-        icon: MonitorIcon,
-        run: () => {
-          setThemeMode('system');
-          toast.success('已切换为跟随系统');
-        },
-      },
-    ];
+    }));
 
     return [...(activeBabyId !== null ? quickItems : []), ...navItems, ...themeItems];
   }, [
@@ -301,30 +235,12 @@ export function CommandPalette() {
     setThemeMode,
   ]);
 
-  const filteredItems = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    if (!q) return allItems;
-    const terms = q.split(/\s+/).filter(Boolean);
-    return allItems.filter((item) => {
-      const haystack = `${item.label} ${item.hint ?? ''} ${item.keywords}`.toLowerCase();
-      return terms.every((term) => haystack.includes(term));
-    });
-  }, [allItems, query]);
+  const { sections: groupedItems, flatItems: orderedItems } = useMemo(
+    () => groupCommandItems(filterCommandItems(allItems, query)),
+    [allItems, query],
+  );
 
-  const groupedItems = useMemo(() => {
-    const flatIndices = new Map<string, number>();
-    for (const [idx, item] of filteredItems.entries()) {
-      flatIndices.set(item.id, idx);
-    }
-    return GROUP_ORDER.map((group) => ({
-      group,
-      items: filteredItems
-        .filter((item) => item.group === group)
-        .map((item) => ({ item, index: flatIndices.get(item.id) ?? 0 })),
-    })).filter((section) => section.items.length > 0);
-  }, [filteredItems]);
-
-  const safeActiveIndex = filteredItems.length > 0 ? Math.min(activeIndex, filteredItems.length - 1) : 0;
+  const safeActiveIndex = orderedItems.length > 0 ? Math.min(activeIndex, orderedItems.length - 1) : 0;
 
   useEffect(() => {
     if (!open) return;
@@ -339,16 +255,16 @@ export function CommandPalette() {
   function handleInputKeyDown(event: ReactKeyboardEvent<HTMLInputElement>) {
     // 中文/日文输入法候选词上屏回车不触发命令执行。
     if (event.nativeEvent.isComposing || event.keyCode === 229) return;
-    if (filteredItems.length === 0) return;
+    if (orderedItems.length === 0) return;
     if (event.key === 'ArrowDown') {
       event.preventDefault();
-      setActiveIndex((prev) => (prev + 1) % filteredItems.length);
+      setActiveIndex((prev) => (prev + 1) % orderedItems.length);
     } else if (event.key === 'ArrowUp') {
       event.preventDefault();
-      setActiveIndex((prev) => (prev - 1 + filteredItems.length) % filteredItems.length);
+      setActiveIndex((prev) => (prev - 1 + orderedItems.length) % orderedItems.length);
     } else if (event.key === 'Enter') {
       event.preventDefault();
-      const target = filteredItems[safeActiveIndex];
+      const target = orderedItems[safeActiveIndex];
       if (target) executeItem(target);
     }
   }

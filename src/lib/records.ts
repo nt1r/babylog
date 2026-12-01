@@ -373,7 +373,7 @@ export function useRecordListQuery<C extends RecordCategory>(category: C, params
 
 const GROWTH_CHART_LIMIT = 100;
 
-/** 生长曲线专用查询：一次拉取最多 100 条历史生长测量（对齐后端 MaxListLimit），避免受列表 20 条分页截断。 */
+/** 生长曲线专用查询：一次拉取最多 100 条历史生长测量（对齐后端 maxListLimit），避免受列表 20 条分页截断。 */
 export function useGrowthChartQuery() {
   return useBabyQuery({
     queryKey: (babyId) => [...babyRecordsQueryKey(babyId), 'health', 'growth-chart'],

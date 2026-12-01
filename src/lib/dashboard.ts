@@ -20,6 +20,7 @@ import {
   formatDaysUntilLabel,
   formatDoseShortTitle,
   getAlertBadgeMeta,
+  summarizeVaccineMetrics,
   type VaccineOverviewResponse,
 } from '@/lib/vaccines';
 
@@ -139,6 +140,8 @@ interface DashboardVaccineCardFocus {
   readonly birthPendingDoses: readonly VaccineOverviewResponse['doses'][number][];
   readonly focusDoses: readonly VaccineOverviewResponse['doses'][number][];
   readonly nipPercent: number;
+  readonly dueSoonTotal: number;
+  readonly overdueTotal: number;
 }
 
 const HEALTH_RECENT_TEMP_WINDOW_MS = 48 * 60 * 60 * 1000;
@@ -360,20 +363,27 @@ export function selectDashboardVaccineAlert(
   return null;
 }
 
-/** 统一推导看板下方「疫苗接种计划」卡的展示模式、关联剂次及 NIP 进度，与顶部提醒条共享优先级规则。 */
+/** 统一推导看板下方「疫苗接种计划」卡的展示模式、关联剂次及衍生统计，与顶部提醒条和疫苗页共享单一口径。 */
 export function selectDashboardVaccineCardFocus(
   overview: VaccineOverviewResponse | undefined,
 ): DashboardVaccineCardFocus {
   if (!overview) {
-    return { showBirthConfirm: false, birthPendingDoses: [], focusDoses: [], nipPercent: 0 };
+    return {
+      showBirthConfirm: false,
+      birthPendingDoses: [],
+      focusDoses: [],
+      nipPercent: 0,
+      dueSoonTotal: 0,
+      overdueTotal: 0,
+    };
   }
   const { summary, doses } = overview;
   const showBirthConfirm = summary.birth_confirm_pending && !hasUrgentScheduledVaccine(overview);
   const birthPendingDoses = showBirthConfirm ? doses.filter((d) => summary.birth_pending_dose_ids.includes(d.id)) : [];
   const focus = summary.next_focus;
   const focusDoses = focus ? doses.filter((d) => focus.dose_ids.includes(d.id)) : [];
-  const nipPercent = summary.nip_total > 0 ? Math.round((summary.nip_completed / summary.nip_total) * 100) : 0;
-  return { showBirthConfirm, birthPendingDoses, focusDoses, nipPercent };
+  const { nipPercent, dueSoonTotal, overdueTotal } = summarizeVaccineMetrics(summary);
+  return { showBirthConfirm, birthPendingDoses, focusDoses, nipPercent, dueSoonTotal, overdueTotal };
 }
 
 /**

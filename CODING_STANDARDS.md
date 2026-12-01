@@ -10,7 +10,7 @@
 - 移动端原生 `<input>` / `<select>`（含透明覆盖层）保持 `text-base md:text-sm`（`>= 16px`）避免 iOS 放大，桌面紧凑覆写须带 `md:` 前缀；同层级表单标签与 `FieldLabel`（`13px`）对齐、卡片单选块与 `ChoiceCardButton`（`h-10 text-sm`）对齐。
 - 响应式宽度与布局断点与 `useIsMobile`（`768px` = `md:`）保持一致；浮层与抽屉（`Popover`/`Drawer`）在 `disabled` 时仅拦截打开、始终放行关闭并在转为 `disabled` 时自动收起（底部 `Drawer` 滚动区 `data-base-ui-swipe-ignore` 由 `scripts/lint-guardrails.sh` 自动校验）。
 - 亮/暗双色语义变量在 `src/styles/tokens.css` 中成对维护：亮色覆写限定在 `:root:not(.dark):not([data-theme="dark"]), .light, [data-theme="light"]`，暗色覆写限定在 `.dark, [data-theme="dark"]`。
-- 所有无障碍文案（`Spinner`、抽屉/弹窗关闭按钮、面包屑、步进按钮的 `aria-label`）使用中文；按钮内的 `Spinner` 标注 `aria-hidden="true" role="presentation"`，避免嵌套 live region 或中英文混播。
+- 所有无障碍文案（`Spinner`、抽屉/弹窗关闭按钮、面包屑、步进按钮的 `aria-label`）使用中文；按钮内的 `Spinner` 标注 `aria-hidden="true" role="presentation"`，避免嵌套 live region 或中英文混播；自定义展开/折叠按钮须同步维护 `aria-expanded`。
 - 界面可见文案面向非技术家长，用日常中文表达操作与可感知的结果；工程与实现概念（如实例、元数据、CLI、明文、文件扩展名 `.ics`、HTTP/Cookie/接口字段）保留在代码注释与运维文档中。
 - 375px 窄屏下关键提醒与医疗/安全提示文案允许自然换行或 `line-clamp-2`，避免单行 `truncate` 截断；3 列及以上数值磁贴须核对单格可用宽度与 `whitespace-nowrap`，防止带徽章或小数数值异常折行。
 - 中文输入法与全局快捷键守卫：在 `<input>` 上自定义 `Enter` 快捷键行为时须跳过 IME 组合态（`event.nativeEvent.isComposing || event.keyCode === 229`）；全局快捷键（如 `⌘K` / 单键快记）须检测并拦截活跃的弹窗、抽屉、Popover 与下拉菜单，防止叠开或打断提交中（`pending`）抽屉。
@@ -18,9 +18,9 @@
 ### 状态边界、分页与异步交互
 - TanStack Query 负责服务端数据查询与缓存，Zustand 负责认证会话、主题偏好与抽屉意图；全局请求层收到非认证接口 `401` 时统一清空认证状态与 Query 缓存并退回登录页。
 - 含 `localStorage` 同步或全局副作用的 Store 同步 Hook 仅在顶层布局（如 `src/routes/_app.tsx`）挂载一处，下游数据 Hook 与展示组件使用纯只读 Selector。
-- 列表翻页使用 `useInfiniteQuery` 按 `offset` 递增拉取并与后端 `MaxListLimit` 对齐。翻页请求失败（`isFetchNextPageError`）时保留已加载列表并在底部提供内联重试按钮（重试中禁用并展示加载态），仅在首屏无数据且报错时渲染整页错误态。
-- 图表与全量趋势聚合使用专用查询（显式指定对齐 `MaxListLimit` 的 `limit`，并透传错误重试态与上限提示），不直接复用 `PAGE_SIZE = 20` 的列表分页 Hook，避免静默截断早期历史。按日统计或绘图的时序数据以本地自然日 `YYYY-MM-DD` 去重，不用四舍五入后的近似月龄/天数作为去重键。
-- 提交或删除进行中（`isPending`）时，抽屉与弹窗须锁定关闭操作（遮罩点击 / `Esc` / 返回键 / 下滑手势 / 顶部关闭按钮）：表单弹窗统一使用 `<Dialog pending={isPending}>`、危险确认复用 `<DeleteConfirmDialog pending={isPending}>`、实体抽屉复用 `<EntityDrawer pending={isPending}>`，同步禁用影响草稿的表单控件，防止异步失败错误丢失反馈。
+- 列表翻页使用 `useInfiniteQuery` 按 `offset` 递增拉取并与后端 `records` 单页上限（`maxListLimit = 100`）对齐。翻页请求失败（`isFetchNextPageError`）时保留已加载列表并在底部提供内联重试按钮（重试中禁用并展示加载态），仅在首屏无数据且报错时渲染整页错误态。
+- 图表与全量趋势聚合使用专用查询（显式指定对齐后端 `maxListLimit = 100` 的 `limit`，并透传错误重试态与上限提示），不直接复用 `PAGE_SIZE = 20` 的列表分页 Hook，避免静默截断早期历史。按日统计或绘图的时序数据以本地自然日 `YYYY-MM-DD` 去重，不用四舍五入后的近似月龄/天数作为去重键。
+- 提交或删除进行中（`isPending`）时，抽屉与弹窗须锁定关闭操作（遮罩点击 / `Esc` / 返回键 / 下滑手势 / 顶部关闭按钮）：表单弹窗统一使用 `<Dialog pending={isPending}>`、危险确认复用 `<DeleteConfirmDialog pending={isPending}>`、实体抽屉复用 `<EntityDrawer pending={isPending}>`，内嵌异步提交表单的 `Collapsible` / 可折叠区同样须锁定收起切换，并同步禁用影响草稿的表单控件，防止关闭或卸载表单导致异步失败错误丢失反馈。
 - 非幂等创建/批量写入提交、高频直记按钮与一次性撤销回调除禁用态外须配备同步 `useRef` 防重入锁（在 `finally` 中释放），防止 React 重渲染前连点或快捷键连按触发重复请求。
 - 抽屉关闭动画期间保持当前意图稳定，由下次打开动作写入新意图，避免标题与表单区在滑出瞬间闪烁；表单初始化 `useEffect` 仅依赖 `[open, entityId]`（其余默认值通过 `useRef` 读取），避免后台 Query 刷新冲掉未保存编辑，且校验与提交仅覆盖当前激活状态下可见的字段。
 - 全局浮层锁定态须绑定当前活跃槽位归属（解锁仅对持有锁的浮层生效）；持有锁的异步抽屉在组件卸载与切娃异常路径均须释放锁并收口残留界面。

@@ -4,7 +4,7 @@ import { invalidateBabyDomain } from '@/lib/baby-api';
 import { apiRequest } from '@/lib/http';
 import { parseOptionalStrictNumber } from '@/lib/number';
 import { babiesQueryKey, babyScopeQueryKey } from '@/lib/query-client';
-import { getBrowserTimeZone } from '@/lib/time';
+import { formatLocalDateKey, getBrowserTimeZone } from '@/lib/time';
 import { useAuthStore } from '@/stores/auth';
 import { useBabyStore } from '@/stores/baby';
 
@@ -43,6 +43,25 @@ export const BABY_GENDER_LABELS: Record<BabyGender, string> = {
   unknown: '暂不透露',
 };
 
+export const BABY_PROFILE_BOUNDS = {
+  nicknameMaxLength: 32,
+  minBirthDate: '1900-01-01',
+  birthWeightMin: 0.3,
+  birthWeightMax: 15,
+  birthHeightMin: 20,
+  birthHeightMax: 100,
+  clinicMaxLength: 80,
+} as const;
+
+export interface BabyProfileDraft {
+  nickname: string;
+  birthDate: string;
+  gender: BabyGender;
+  birthWeight: string;
+  birthHeight: string;
+  defaultClinicName?: string;
+}
+
 export interface BabyFormValidationErrors {
   nickname?: string;
   birthDate?: string;
@@ -51,48 +70,81 @@ export interface BabyFormValidationErrors {
   defaultClinicName?: string;
 }
 
-const MIN_BIRTH_DATE = '1900-01-01';
+/** 构造宝宝档案表单草稿：传入已有档案时按当前服务端快照回填，否则生成新建态初始草稿。 */
+export function createBabyProfileDraft(source?: BabyProfile | null, todayStr?: string): BabyProfileDraft {
+  if (source) {
+    return {
+      nickname: source.nickname,
+      birthDate: source.birth_date,
+      gender: source.gender,
+      birthWeight: source.birth_weight_kg !== null ? String(source.birth_weight_kg) : '',
+      birthHeight: source.birth_height_cm !== null ? String(source.birth_height_cm) : '',
+      defaultClinicName: source.default_clinic_name ?? '',
+    };
+  }
+  return {
+    nickname: '',
+    birthDate: todayStr ?? formatLocalDateKey(new Date()),
+    gender: 'unknown',
+    birthWeight: '',
+    birthHeight: '',
+  };
+}
 
-/** 统一校验宝宝档案表单（供建档页、添加宝宝弹窗与设置页复用，上下限与后端保持一致）。 */
-export function validateBabyProfileForm(input: {
-  nickname: string;
-  birthDate: string;
-  gender: BabyGender;
-  birthWeight: string;
-  birthHeight: string;
-  defaultClinicName?: string;
-  todayStr: string;
-}): { payload: BabyUpsertInput | null; errors: BabyFormValidationErrors } {
+/** 对比表单草稿与服务端宝宝档案快照，判断是否存在未保存的修改。 */
+export function isBabyProfileDraftDirty(draft: BabyProfileDraft, baby: BabyProfile): boolean {
+  const baseline = createBabyProfileDraft(baby);
+  return (
+    draft.nickname !== baseline.nickname ||
+    draft.birthDate !== baseline.birthDate ||
+    draft.gender !== baseline.gender ||
+    draft.birthWeight !== baseline.birthWeight ||
+    draft.birthHeight !== baseline.birthHeight ||
+    (draft.defaultClinicName ?? '') !== (baseline.defaultClinicName ?? '')
+  );
+}
+
+/** 统一校验宝宝档案表单草稿（供建档页、添加宝宝弹窗与设置页复用，上下限与后端保持一致）。 */
+export function validateBabyProfileForm(input: BabyProfileDraft & { readonly todayStr: string }): {
+  payload: BabyUpsertInput | null;
+  errors: BabyFormValidationErrors;
+} {
   const errors: BabyFormValidationErrors = {};
   const trimmedName = input.nickname.trim();
   if (!trimmedName) {
     errors.nickname = '请填写宝宝昵称';
-  } else if (Array.from(trimmedName).length > 32) {
-    errors.nickname = '宝宝昵称最多 32 个字';
+  } else if (Array.from(trimmedName).length > BABY_PROFILE_BOUNDS.nicknameMaxLength) {
+    errors.nickname = `宝宝昵称最多 ${BABY_PROFILE_BOUNDS.nicknameMaxLength} 个字`;
   }
   if (!input.birthDate) {
     errors.birthDate = '请选择出生日期';
-  } else if (input.birthDate < MIN_BIRTH_DATE) {
-    errors.birthDate = '出生日期不能早于 1900-01-01';
+  } else if (input.birthDate < BABY_PROFILE_BOUNDS.minBirthDate) {
+    errors.birthDate = `出生日期不能早于 ${BABY_PROFILE_BOUNDS.minBirthDate}`;
   } else if (input.birthDate > input.todayStr) {
     errors.birthDate = '出生日期不能晚于今天';
   }
 
   const weight = parseOptionalStrictNumber(input.birthWeight);
-  if (weight === 'invalid' || (weight !== null && (weight < 0.3 || weight > 15))) {
-    errors.birthWeight = '请输入 0.3 至 15 kg 之间的数值';
+  if (
+    weight === 'invalid' ||
+    (weight !== null && (weight < BABY_PROFILE_BOUNDS.birthWeightMin || weight > BABY_PROFILE_BOUNDS.birthWeightMax))
+  ) {
+    errors.birthWeight = `请输入 ${BABY_PROFILE_BOUNDS.birthWeightMin} 至 ${BABY_PROFILE_BOUNDS.birthWeightMax} kg 之间的数值`;
   }
 
   const height = parseOptionalStrictNumber(input.birthHeight);
-  if (height === 'invalid' || (height !== null && (height < 20 || height > 100))) {
-    errors.birthHeight = '请输入 20 至 100 cm 之间的数值';
+  if (
+    height === 'invalid' ||
+    (height !== null && (height < BABY_PROFILE_BOUNDS.birthHeightMin || height > BABY_PROFILE_BOUNDS.birthHeightMax))
+  ) {
+    errors.birthHeight = `请输入 ${BABY_PROFILE_BOUNDS.birthHeightMin} 至 ${BABY_PROFILE_BOUNDS.birthHeightMax} cm 之间的数值`;
   }
 
   let normalizedClinic: string | undefined;
   if (input.defaultClinicName !== undefined) {
     const trimmedClinic = input.defaultClinicName.trim();
-    if (Array.from(trimmedClinic).length > 80) {
-      errors.defaultClinicName = '常去接种门诊最多 80 个字';
+    if (Array.from(trimmedClinic).length > BABY_PROFILE_BOUNDS.clinicMaxLength) {
+      errors.defaultClinicName = `常去接种门诊最多 ${BABY_PROFILE_BOUNDS.clinicMaxLength} 个字`;
     } else {
       normalizedClinic = trimmedClinic;
     }

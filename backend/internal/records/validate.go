@@ -49,12 +49,12 @@ func validateTimestamp(raw string, now time.Time) (time.Time, error) {
 	return parsed, nil
 }
 
-// ValidateFeeding 校验并标准化喂养记录，返回可直接入库的归一化输入。
+// validateFeeding 校验并标准化喂养记录，返回可直接入库的归一化输入。
 //
 // 关键设计：始终构造全新的 out 结构体，仅填充当前 Subtype 对应的有效字段，
 // 其余子类型字段保持 nil；配合 [Store.UpdateFeeding] 的显式列更新，可在跨子类型切换时自动清空旧字段。
 // 校验失败时返回 [*ValidationError]。
-func ValidateFeeding(in FeedingInput, now time.Time) (FeedingInput, error) {
+func validateFeeding(in FeedingInput, now time.Time) (FeedingInput, error) {
 	recordedAt, err := validateTimestamp(in.RecordedAt, now)
 	if err != nil {
 		return FeedingInput{}, err
@@ -85,7 +85,7 @@ func ValidateFeeding(in FeedingInput, now time.Time) (FeedingInput, error) {
 			if side != BreastSideLeft && side != BreastSideRight && side != BreastSideBoth {
 				return FeedingInput{}, &ValidationError{Message: "请选择有效的亲喂侧别"}
 			}
-			if in.DurationMin == nil || *in.DurationMin < MinBreastMin || *in.DurationMin > MaxBreastMin {
+			if in.DurationMin == nil || *in.DurationMin < minBreastMin || *in.DurationMin > maxBreastMin {
 				return FeedingInput{}, &ValidationError{Message: "亲喂时长应在 1 至 180 分钟之间"}
 			}
 			dur := *in.DurationMin
@@ -93,7 +93,7 @@ func ValidateFeeding(in FeedingInput, now time.Time) (FeedingInput, error) {
 			out.BreastSide = strPtr(side)
 			out.DurationMin = &dur
 		case FeedingModeBottle:
-			if in.AmountML == nil || *in.AmountML < MinMilkML || *in.AmountML > MaxMilkML {
+			if in.AmountML == nil || *in.AmountML < minMilkML || *in.AmountML > maxMilkML {
 				return FeedingInput{}, &ValidationError{Message: "瓶喂母乳奶量应在 1 至 1000 ml 之间"}
 			}
 			ml := *in.AmountML
@@ -104,7 +104,7 @@ func ValidateFeeding(in FeedingInput, now time.Time) (FeedingInput, error) {
 		}
 
 	case FeedingSubtypeFormula:
-		if in.AmountML == nil || *in.AmountML < MinMilkML || *in.AmountML > MaxMilkML {
+		if in.AmountML == nil || *in.AmountML < minMilkML || *in.AmountML > maxMilkML {
 			return FeedingInput{}, &ValidationError{Message: "配方奶奶量应在 1 至 1000 ml 之间"}
 		}
 		ml := *in.AmountML
@@ -141,9 +141,9 @@ func ValidateFeeding(in FeedingInput, now time.Time) (FeedingInput, error) {
 	return out, nil
 }
 
-// ValidateSleep 校验睡眠补录区间并由服务端统一计算 duration_min（防止客户端传入与起止时间矛盾的时长）。
-// 要求：醒来时间晚于入睡时间、均不超过未来时钟偏差，且总时长在 [MinSleepMin, MaxSleepMin]（1 分钟至 24 小时）之间。
-func ValidateSleep(in SleepInput, now time.Time) (SleepInput, int, error) {
+// validateSleep 校验睡眠补录区间并由服务端统一计算 duration_min（防止客户端传入与起止时间矛盾的时长）。
+// 要求：醒来时间晚于入睡时间、均不超过未来时钟偏差，且总时长在 [minSleepMin, maxSleepMin]（1 分钟至 24 小时）之间。
+func validateSleep(in SleepInput, now time.Time) (SleepInput, int, error) {
 	subtype := strings.TrimSpace(in.Subtype)
 	if subtype != SleepSubtypeNap && subtype != SleepSubtypeNight {
 		return SleepInput{}, 0, &ValidationError{Message: "请选择有效的睡眠类型"}
@@ -160,10 +160,10 @@ func ValidateSleep(in SleepInput, now time.Time) (SleepInput, int, error) {
 		return SleepInput{}, 0, &ValidationError{Message: "醒来时间必须晚于入睡时间"}
 	}
 	durationMin := int(math.Round(endedAt.Sub(startedAt).Minutes()))
-	if durationMin < MinSleepMin {
+	if durationMin < minSleepMin {
 		return SleepInput{}, 0, &ValidationError{Message: "睡眠时长至少为 1 分钟"}
 	}
-	if durationMin > MaxSleepMin {
+	if durationMin > maxSleepMin {
 		return SleepInput{}, 0, &ValidationError{Message: "单次睡眠时长不能超过 24 小时"}
 	}
 
@@ -180,8 +180,8 @@ func ValidateSleep(in SleepInput, now time.Time) (SleepInput, int, error) {
 	}, durationMin, nil
 }
 
-// ValidateCare 校验并标准化日常护理记录。
-func ValidateCare(in CareInput, now time.Time) (CareInput, error) {
+// validateCare 校验并标准化日常护理记录。
+func validateCare(in CareInput, now time.Time) (CareInput, error) {
 	recordedAt, err := validateTimestamp(in.RecordedAt, now)
 	if err != nil {
 		return CareInput{}, err
@@ -250,10 +250,10 @@ func ValidateCare(in CareInput, now time.Time) (CareInput, error) {
 	return out, nil
 }
 
-// ValidateHealth 校验并标准化健康与生长记录；
+// validateHealth 校验并标准化健康与生长记录；
 // 所有数值字段先拦截 NaN/Inf 再按业务精度四舍五入（体温/身高/头围 1 位小数，体重 2 位小数），
 // 生长子类型（growth）要求体重、身高、头围至少填写一项。
-func ValidateHealth(in HealthInput, now time.Time) (HealthInput, error) {
+func validateHealth(in HealthInput, now time.Time) (HealthInput, error) {
 	recordedAt, err := validateTimestamp(in.RecordedAt, now)
 	if err != nil {
 		return HealthInput{}, err
@@ -275,7 +275,7 @@ func ValidateHealth(in HealthInput, now time.Time) (HealthInput, error) {
 			return HealthInput{}, &ValidationError{Message: "请填写体温数值"}
 		}
 		v := *in.TemperatureC
-		if math.IsNaN(v) || math.IsInf(v, 0) || v < MinTemperatureC || v > MaxTemperatureC {
+		if math.IsNaN(v) || math.IsInf(v, 0) || v < minTemperatureC || v > maxTemperatureC {
 			return HealthInput{}, &ValidationError{Message: "体温应在 34.0 至 43.0 ℃ 之间"}
 		}
 		rounded := math.Round(v*10) / 10
@@ -302,7 +302,7 @@ func ValidateHealth(in HealthInput, now time.Time) (HealthInput, error) {
 		}
 		if in.WeightKg != nil {
 			v := *in.WeightKg
-			if math.IsNaN(v) || math.IsInf(v, 0) || v < MinWeightKg || v > MaxWeightKg {
+			if math.IsNaN(v) || math.IsInf(v, 0) || v < minWeightKg || v > maxWeightKg {
 				return HealthInput{}, &ValidationError{Message: "体重应在 0.3 至 40.0 kg 之间"}
 			}
 			rounded := math.Round(v*100) / 100
@@ -310,7 +310,7 @@ func ValidateHealth(in HealthInput, now time.Time) (HealthInput, error) {
 		}
 		if in.HeightCm != nil {
 			v := *in.HeightCm
-			if math.IsNaN(v) || math.IsInf(v, 0) || v < MinHeightCm || v > MaxHeightCm {
+			if math.IsNaN(v) || math.IsInf(v, 0) || v < minHeightCm || v > maxHeightCm {
 				return HealthInput{}, &ValidationError{Message: "身高应在 20.0 至 150.0 cm 之间"}
 			}
 			rounded := math.Round(v*10) / 10
@@ -318,7 +318,7 @@ func ValidateHealth(in HealthInput, now time.Time) (HealthInput, error) {
 		}
 		if in.HeadCm != nil {
 			v := *in.HeadCm
-			if math.IsNaN(v) || math.IsInf(v, 0) || v < MinHeadCm || v > MaxHeadCm {
+			if math.IsNaN(v) || math.IsInf(v, 0) || v < minHeadCm || v > maxHeadCm {
 				return HealthInput{}, &ValidationError{Message: "头围应在 20.0 至 70.0 cm 之间"}
 			}
 			rounded := math.Round(v*10) / 10
@@ -342,10 +342,10 @@ func ValidateHealth(in HealthInput, now time.Time) (HealthInput, error) {
 	return out, nil
 }
 
-// ValidateBatchCreate 校验并标准化批量写入的喂养与护理记录切片；
-// 强制总条数位于 [1, MaxBatchCreateItems]，并使用同一次时钟快照复用 [ValidateFeeding] 与 [ValidateCare]，
+// validateBatchCreate 校验并标准化批量写入的喂养与护理记录切片；
+// 强制总条数位于 [1, MaxBatchCreateItems]，并使用同一次时钟快照复用 [validateFeeding] 与 [validateCare]，
 // 任一条校验失败立即返回带条目序号的 [*ValidationError]，确保调用方在开启事务前即可快速拦截异常批次。
-func ValidateBatchCreate(in BatchCreateInput, now time.Time) (BatchCreateInput, error) {
+func validateBatchCreate(in BatchCreateInput, now time.Time) (BatchCreateInput, error) {
 	total := len(in.Feedings) + len(in.Cares)
 	if total == 0 {
 		return BatchCreateInput{}, &ValidationError{Message: "请至少填写一项记录"}
@@ -356,7 +356,7 @@ func ValidateBatchCreate(in BatchCreateInput, now time.Time) (BatchCreateInput, 
 
 	cleanFeedings := make([]FeedingInput, 0, len(in.Feedings))
 	for i, item := range in.Feedings {
-		clean, err := ValidateFeeding(item, now)
+		clean, err := validateFeeding(item, now)
 		if err != nil {
 			return BatchCreateInput{}, &ValidationError{Message: fmt.Sprintf("第 %d 条喂养记录：%s", i+1, err.Error())}
 		}
@@ -365,7 +365,7 @@ func ValidateBatchCreate(in BatchCreateInput, now time.Time) (BatchCreateInput, 
 
 	cleanCares := make([]CareInput, 0, len(in.Cares))
 	for i, item := range in.Cares {
-		clean, err := ValidateCare(item, now)
+		clean, err := validateCare(item, now)
 		if err != nil {
 			return BatchCreateInput{}, &ValidationError{Message: fmt.Sprintf("第 %d 条护理记录：%s", i+1, err.Error())}
 		}

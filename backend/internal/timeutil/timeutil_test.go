@@ -18,6 +18,12 @@ func TestLoadLocation(t *testing.T) {
 	if err != nil || utcLoc.String() != "UTC" {
 		t.Fatalf("expected UTC, got %v, err=%v", utcLoc, err)
 	}
+	if got := OrDefaultLocation(nil); got == nil || got.String() != DefaultTimezone {
+		t.Fatalf("OrDefaultLocation(nil) expected %s, got %v", DefaultTimezone, got)
+	}
+	if got := OrDefaultLocation(utcLoc); got != utcLoc {
+		t.Fatalf("OrDefaultLocation(UTC) expected UTC, got %v", got)
+	}
 
 	// Go 标准库允许 "Local"，BabyLog 刻意将其归为非法时区以消除宿主机时区依赖。
 	for _, bad := range []string{"Invalid/Zone", "Local", "Mars/Olympus"} {
