@@ -1,7 +1,14 @@
-import { parseISO, subMinutes } from 'date-fns';
+import { addDays, addMinutes, differenceInCalendarDays, parseISO, subMinutes } from 'date-fns';
 import { type CategoryBuildResult, validateNotFutureTimestamp, validateRecordNote } from '@/lib/record-codecs';
 import type { SleepInput, SleepRecord, SleepSubtype, SmartDefaults } from '@/lib/records';
-import { combineLocalDateTimeToISO, formatDurationMin, guessSleepSubtype, splitLocalDateTime } from '@/lib/time';
+import {
+  combineLocalDateTimeToISO,
+  formatDurationMin,
+  formatLocalDateKey,
+  guessSleepSubtype,
+  parseLocalDateKey,
+  splitLocalDateTime,
+} from '@/lib/time';
 
 const SLEEP_BOUNDS = {
   minMin: 1,
@@ -34,16 +41,44 @@ export function computeSleepDurationMin(
   return Math.round((new Date(et).getTime() - new Date(st).getTime()) / 60000);
 }
 
-/** 按当前时段猜测白天小睡/夜间整觉，并结合习惯中位数时长倒推默认入睡时刻。 */
-export function createDefaultSleepForm(now: Date, initialSubtype?: string, defaults?: SmartDefaults): SleepFormState {
+/**
+ * 按上下文锚点构造睡眠初始表单：
+ * - anchorMode='end'（默认，日常新建与非睡眠记录跨分类切换）：以锚点为醒来时刻倒推习惯中位数时长；
+ * - anchorMode='start'（历史日期分组头进入）：以锚点为入睡起点正推习惯时长并钳位不超过 now，确保落在该自然日内。
+ */
+export function createAnchoredSleepForm(
+  anchorDate: Date,
+  initialSubtype?: string,
+  defaults?: SmartDefaults,
+  anchorMode: 'end' | 'start' = 'end',
+  now: Date = anchorDate,
+): SleepFormState {
+  const safeAnchor = anchorDate.getTime() > now.getTime() ? now : anchorDate;
   const subtype: SleepSubtype =
-    initialSubtype === 'nap' || initialSubtype === 'night' ? initialSubtype : guessSleepSubtype(now);
+    initialSubtype === 'nap' || initialSubtype === 'night' ? initialSubtype : guessSleepSubtype(safeAnchor);
   const defaultMin =
     subtype === 'night'
       ? (defaults?.sleep.suggested_night_min ?? SLEEP_BOUNDS.defaultNightMin)
       : (defaults?.sleep.suggested_nap_min ?? SLEEP_BOUNDS.defaultNapMin);
-  const startParts = splitLocalDateTime(subMinutes(now, defaultMin));
-  const endParts = splitLocalDateTime(now);
+
+  if (anchorMode === 'start') {
+    const rawEnd = addMinutes(safeAnchor, defaultMin);
+    const clampedEnd = rawEnd.getTime() > now.getTime() ? now : rawEnd;
+    if (clampedEnd.getTime() > safeAnchor.getTime()) {
+      const startParts = splitLocalDateTime(safeAnchor);
+      const endParts = splitLocalDateTime(clampedEnd);
+      return {
+        subtype,
+        startDate: startParts.date,
+        startTime: startParts.time,
+        endDate: endParts.date,
+        endTime: endParts.time,
+      };
+    }
+  }
+
+  const startParts = splitLocalDateTime(subMinutes(safeAnchor, defaultMin));
+  const endParts = splitLocalDateTime(safeAnchor);
   return {
     subtype,
     startDate: startParts.date,
@@ -53,28 +88,60 @@ export function createDefaultSleepForm(now: Date, initialSubtype?: string, defau
   };
 }
 
-/** 从既有睡眠记录还原表单状态：编辑态保留原始起止时刻，“再记一笔”态保留原时长并将醒来时间对齐到当前时刻。 */
-export function sleepFormFromRecord(record: SleepRecord, now: Date, useOriginalTime: boolean): SleepFormState {
-  if (useOriginalTime) {
-    const st = splitLocalDateTime(parseISO(record.started_at));
-    const et = splitLocalDateTime(parseISO(record.ended_at));
-    return {
-      subtype: record.subtype,
-      startDate: st.date,
-      startTime: st.time,
-      endDate: et.date,
-      endTime: et.time,
-    };
-  }
-  const nowParts = splitLocalDateTime(now);
-  const st = splitLocalDateTime(subMinutes(now, record.duration_min));
+/** 从既有睡眠记录完整还原原始起止时刻与类型（编辑态与「再记一笔」态共用）。 */
+export function sleepFormFromRecord(record: SleepRecord): SleepFormState {
+  const st = splitLocalDateTime(parseISO(record.started_at));
+  const et = splitLocalDateTime(parseISO(record.ended_at));
   return {
     subtype: record.subtype,
     startDate: st.date,
     startTime: st.time,
-    endDate: nowParts.date,
-    endTime: nowParts.time,
+    endDate: et.date,
+    endTime: et.time,
   };
+}
+
+/**
+ * 睡眠起止日期智能联动：
+ * 仅当单独修改入睡或醒来日期会导致区间非法（≤0、>24h 或醒来晚于 maxDate）时，
+ * 才按原有跨日偏移（0 或 +1 天）同步另一端日期并钳位不超过今天；合法跨夜手调保持原样不动。
+ */
+export function applySleepDateChange(
+  state: SleepFormState,
+  field: 'startDate' | 'endDate',
+  nextDate: string,
+  maxDate: string,
+): Partial<SleepFormState> {
+  const parsedNext = parseLocalDateKey(nextDate);
+  if (!parsedNext) {
+    return { [field]: nextDate };
+  }
+
+  const candidate: SleepFormState = { ...state, [field]: nextDate };
+  const candidateDur = computeSleepDurationMin(candidate);
+  const candidateEndInBounds = !maxDate || candidate.endDate <= maxDate;
+  if (candidateDur >= SLEEP_BOUNDS.minMin && candidateDur <= SLEEP_BOUNDS.maxMin && candidateEndInBounds) {
+    return { [field]: nextDate };
+  }
+
+  const prevStart = parseLocalDateKey(state.startDate);
+  const prevEnd = parseLocalDateKey(state.endDate);
+  const prevDur = computeSleepDurationMin(state);
+  let dayOffset: number;
+  if (prevStart && prevEnd && prevDur >= SLEEP_BOUNDS.minMin && prevDur <= SLEEP_BOUNDS.maxMin) {
+    dayOffset = Math.max(0, Math.min(1, differenceInCalendarDays(prevEnd, prevStart)));
+  } else {
+    dayOffset = state.startTime && state.endTime && state.endTime > state.startTime ? 0 : 1;
+  }
+
+  if (field === 'startDate') {
+    const rawEnd = formatLocalDateKey(addDays(parsedNext, dayOffset));
+    const endDate = maxDate && rawEnd > maxDate ? maxDate : rawEnd;
+    return { startDate: nextDate, endDate };
+  }
+
+  const startDate = formatLocalDateKey(addDays(parsedNext, -dayOffset));
+  return { startDate, endDate: nextDate };
 }
 
 /** 校验睡眠起止时刻与 1 分钟至 24 小时合法时长区间并组装提交载荷。 */

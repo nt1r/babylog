@@ -44,6 +44,7 @@ import { hasNestedOverlay, useOverlayStore } from '@/stores/overlays';
  */
 export function BatchRecordDrawer() {
   const open = useOverlayStore((state) => state.active === 'batch-record');
+  const batchInitialDateTime = useOverlayStore((state) => state.batchInitialDateTime);
   const closeOverlay = useOverlayStore((state) => state.close);
   const { babies, activeBaby } = useActiveBaby();
 
@@ -74,7 +75,7 @@ export function BatchRecordDrawer() {
     if (!open) return;
     const current = new Date();
     setNow(current);
-    setDraft(createInitialBatchDraft(current));
+    setDraft(createInitialBatchDraft(current, batchInitialDateTime));
     setFormError('');
     setSessionEntries([]);
     setSessionLogOpen(false);
@@ -84,7 +85,7 @@ export function BatchRecordDrawer() {
 
     const timer = window.setInterval(() => setNow(new Date()), 60_000);
     return () => window.clearInterval(timer);
-  }, [open]);
+  }, [open, batchInitialDateTime]);
 
   const todayMaxDate = formatLocalDateKey(now);
   const yesterdayDate = formatLocalDateKey(subDays(now, 1));

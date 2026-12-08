@@ -10,19 +10,30 @@ import {
   MAX_EDITABLE_DOSES,
   nextDoseRowKey,
 } from '@/components/vaccines/vaccine-codec';
+import { addCalendarMonthsClamped } from '@/lib/time';
 
 interface DoseScheduleEditorProps {
   readonly rows: readonly EditableDoseRow[];
+  readonly birthDate?: string;
   readonly disabled?: boolean;
   readonly onChange: (nextRows: EditableDoseRow[]) => void;
   readonly onResetDefaults?: () => void;
+}
+
+function resolveRowDefaultMonth(birthDate: string | undefined, ageMonthsText: string): string | undefined {
+  if (!birthDate) return undefined;
+  const trimmed = ageMonthsText.trim();
+  if (!/^\d+$/.test(trimmed)) return undefined;
+  const ageMonths = Number.parseInt(trimmed, 10);
+  if (ageMonths < 0 || ageMonths > MAX_AGE_MONTHS) return undefined;
+  return addCalendarMonthsClamped(birthDate, ageMonths);
 }
 
 /**
  * 可复用的疫苗剂次排期编辑器（供自费模板定制与自定义多剂次疫苗共用）：
  * 序号始终按数组位置自动生成 1..N，删除任意中间剂次后，后续剂次自动依次前移补位。
  */
-export function DoseScheduleEditor({ rows, disabled, onChange, onResetDefaults }: DoseScheduleEditorProps) {
+export function DoseScheduleEditor({ rows, birthDate, disabled, onChange, onResetDefaults }: DoseScheduleEditorProps) {
   function handleAddRow() {
     if (rows.length >= MAX_EDITABLE_DOSES || disabled) return;
     const lastAge = Number.parseInt(rows[rows.length - 1]?.ageMonths ?? '2', 10);
@@ -112,6 +123,7 @@ export function DoseScheduleEditor({ rows, disabled, onChange, onResetDefaults }
                 size="sm"
                 clearable
                 placeholder="默认推算"
+                defaultMonth={resolveRowDefaultMonth(birthDate, row.ageMonths)}
                 ariaLabel={`第 ${index + 1} 剂预计日期（可选）`}
                 drawerTitle={`第 ${index + 1} 剂预计日期`}
                 disabled={disabled}

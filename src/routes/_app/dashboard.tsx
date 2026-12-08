@@ -157,7 +157,7 @@ function DashboardPage() {
             type="button"
             variant="outline"
             size="sm"
-            onClick={openBatch}
+            onClick={() => openBatch()}
             className="h-7 gap-1.5 rounded-full px-2.5 text-xs"
           >
             <ClipboardList className="size-3.5 text-primary" strokeWidth={1.8} />

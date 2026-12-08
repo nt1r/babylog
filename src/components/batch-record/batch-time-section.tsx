@@ -89,6 +89,7 @@ export function BatchTimeSection({
         timeId="batch-record-time"
         dateValue={dateStr}
         timeValue={timeStr}
+        timeDefaultScrollTime={lastSubmittedTimeStr ?? undefined}
         maxDate={todayMaxDate}
         dateAriaLabel="补录日期"
         timeAriaLabel="补录时间"

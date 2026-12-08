@@ -1,3 +1,4 @@
+import { parseISO } from 'date-fns';
 import { AlertCircle, CopyPlus, type LucideIcon, PencilIcon, PlusIcon, RotateCw, Trash2Icon } from 'lucide-react';
 import { type ReactNode, useState } from 'react';
 import { LittleMoments } from '@/components/brand/little-moments';
@@ -23,9 +24,9 @@ import {
   useDeleteRecordMutation,
   useRecordListQuery,
 } from '@/lib/records';
-import { formatDateGroupLabel } from '@/lib/time';
+import { formatDateGroupLabel, formatLocalDateKey, splitLocalDateTime } from '@/lib/time';
 import { cn } from '@/lib/utils';
-import { useOverlayStore } from '@/stores/overlays';
+import { type ContextualDateTimeAnchor, useOverlayStore } from '@/stores/overlays';
 
 const DEFAULT_RANGE_OPTIONS: ReadonlyArray<RecordRange> = ['today', '7d', '30d', 'all'];
 
@@ -117,20 +118,62 @@ const TIMELINE_DOT_CLASS: Record<RecordCategory | 'warning' | 'destructive', str
   destructive: 'bg-destructive',
 };
 
+function resolveDayGroupAnchor<C extends RecordCategory>(
+  category: C,
+  dateKey: string,
+  groupItems: readonly RecordOf<C>[],
+): ContextualDateTimeAnchor | undefined {
+  if (dateKey === formatLocalDateKey(new Date())) {
+    return undefined;
+  }
+  const latest = groupItems[0];
+  if (!latest) {
+    return { dateStr: dateKey, timeStr: '12:00' };
+  }
+  const iso =
+    category === 'sleep'
+      ? (latest as RecordOf<'sleep'>).started_at
+      : (latest as RecordOf<'feeding' | 'care' | 'health'>).recorded_at;
+  const parsed = parseISO(iso);
+  if (Number.isNaN(parsed.getTime())) {
+    return { dateStr: dateKey, timeStr: '12:00' };
+  }
+  const parts = splitLocalDateTime(parsed);
+  return { dateStr: parts.date, timeStr: parts.time };
+}
+
 function RecordDayGroup({
   dateKey,
   summary,
+  onQuickCreate,
   children,
 }: {
   readonly dateKey: string;
   readonly summary?: string;
+  readonly onQuickCreate?: () => void;
   readonly children: ReactNode;
 }) {
+  const dayLabel = formatDateGroupLabel(dateKey);
   return (
     <section className="space-y-2.5">
-      <div className="flex flex-wrap items-center justify-between gap-2 px-1">
-        <h2 className="text-sm font-semibold text-foreground">{formatDateGroupLabel(dateKey)}</h2>
-        {summary ? <p className="text-xs text-muted-foreground tabular-nums">{summary}</p> : null}
+      <div className="flex items-start justify-between gap-2 px-1 sm:items-center">
+        <div className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-2.5 gap-y-0.5">
+          <h2 className="text-sm font-semibold text-foreground">{dayLabel}</h2>
+          {summary ? <p className="text-xs text-muted-foreground tabular-nums">{summary}</p> : null}
+        </div>
+        {onQuickCreate ? (
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            aria-label={`在${dayLabel}记一笔`}
+            onClick={onQuickCreate}
+            className="-mt-0.5 h-7 shrink-0 gap-1 rounded-full px-2.5 text-xs text-muted-foreground hover:bg-accent/70 hover:text-foreground sm:mt-0"
+          >
+            <PlusIcon className="size-3.5" />
+            <span>记一笔</span>
+          </Button>
+        ) : null}
       </div>
       <div className="relative space-y-2 pl-5 before:pointer-events-none before:absolute before:top-4 before:bottom-4 before:left-[0.4375rem] before:w-px before:bg-border/80">
         {children}
@@ -204,7 +247,7 @@ function RecordRowCard({
               <CopyPlus className="size-3.5" />
               再记一笔
             </TooltipTrigger>
-            <TooltipContent>以当前时间再记一笔相同内容</TooltipContent>
+            <TooltipContent>基于该条时间与内容再记一笔</TooltipContent>
           </Tooltip>
         ) : null}
         <Tooltip>
@@ -505,6 +548,18 @@ export function RecordListPage<C extends RecordCategory>(props: RecordListPagePr
                 key={group.dateKey}
                 dateKey={group.dateKey}
                 summary={props.formatDailySummary(dailySummaries[group.dateKey])}
+                onQuickCreate={
+                  !onCreate
+                    ? () =>
+                        useOverlayStore
+                          .getState()
+                          .openQuickCreate(
+                            category,
+                            filter === 'all' ? undefined : filter,
+                            resolveDayGroupAnchor(category, group.dateKey, group.items),
+                          )
+                    : undefined
+                }
               >
                 {group.items.map((rec) => renderRow(rec))}
               </RecordDayGroup>
