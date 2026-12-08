@@ -89,15 +89,19 @@ The web dashboard SHALL display a time-aware Hero card with Baby Profile summary
 - **THEN** the `健康观察` KPI card prioritizes recent 48-hour temperature first (alerting on fever within 48 hours) and today's medicine count/name second while showing older temperatures neutrally, and when a vaccine was completed within 48 hours displays a standalone wrapping temperature observation bar (independent of `/api/babies/:babyId/dashboard/summary` error state) with a one-tap action opening the Quick Record drawer to `health` (`temperature`)
 
 ### Requirement: Batch backfill drawer for feeding and care records
-The web application SHALL provide a dedicated Batch Backfill drawer accessible from the dashboard one-tap header, `/feeding` and `/care` pages, Quick Record create mode, and Command Palette, letting caregivers pick one date/time, optionally fill direct breastfeeding, bottled breast milk, formula, pee, and poop (merging pee+poop into `both`), continue consecutive time points with sticky date and relative time chips, and undo session batches.
+The web application SHALL provide a dedicated Batch Backfill drawer accessible from the dashboard, `/feeding`, `/care`, Quick Record create mode (inheriting its selected date/time), and Command Palette, letting caregivers fill feeding and diaper items for one timestamp, continue consecutively with sticky date, relative time chips, and last-time-anchored empty time scrolling, and undo session batches.
 
 #### Scenario: Submit selected feeding and care items at one time point and skip untouched items
 - **WHEN** an authenticated User opens the Batch Backfill drawer, selects a date and time, fills direct breastfeeding and formula milk while toggling both pee and poop (with optional stool details) and leaving bottled breast milk blank, and submits
 - **THEN** the client sends a single `POST /api/babies/:babyId/records/batch` request containing the filled feeding items and one merged `diaper_kind: "both"` care item (applying any optional shared note to each created item), skips untouched items, and refreshes record lists, smart defaults, and dashboard queries
 
 #### Scenario: Continue consecutive time points with sticky date, relative time chips, and session undo
-- **WHEN** an authenticated User clicks `保存并继续` in the Batch Backfill drawer after submitting a time point
-- **THEN** the drawer stays open, preserves the submitted date, clears the time input while offering valid relative jump chips (`-3h`, `-2h`, `+2h`, `+3h`) derived from the last submitted time, resets the five item inputs and note, displays a non-blocking warning if a previously submitted session timestamp is chosen again, and records the batch in a collapsible session log supporting one-tap undo via existing delete endpoints
+- **WHEN** an authenticated User clicks `保存并继续` in the Batch Backfill drawer after submitting a time point and opens the cleared time picker
+- **THEN** the drawer stays open, preserves the submitted date, clears the time input while scrolling the empty time picker near the last submitted time without pre-selecting a value, offers valid relative jump chips (`-3h`, `-2h`, `+2h`, `+3h`) derived from the last submitted time, resets the five item inputs and note, displays a non-blocking warning if a previously submitted session timestamp is chosen again, and records the batch in a collapsible session log supporting one-tap undo via existing delete endpoints
+
+#### Scenario: Inherit selected date and time when switching from Quick Record to Batch Backfill
+- **WHEN** an authenticated User opens Quick Record in create mode (including from a historical date group header), optionally adjusts the date/time, and clicks the top「批量补录」switch button
+- **THEN** the Batch Backfill drawer opens prefilled with Quick Record's currently selected date and time (or wake-up `endDate` and `endTime` when switching from the sleep category) instead of resetting to today's current clock
 
 ### Requirement: Multi-dimension trend breakdown and period insights
 The system SHALL enrich `GET /api/babies/:babyId/dashboard/trends?days=<1..90>&tz=<IANA>` with per-day feeding breakdowns (`formula_ml`, `formula_count`, `bottle_breast_ml`, `bottle_breast_count`, `solid_count`, `feeding_count`), sleep splits (`nap_hours`, `night_hours`, `nap_count`), care counts (`pee_count`, `poop_count`, `bath_count`), health observations (`max_temp_c`, `medicine_count`), and a `period_summary` scoped strictly to `:babyId`.
@@ -127,3 +131,33 @@ The web application SHALL provide an Excel export drawer accessible from `/insig
 #### Scenario: Export selected categories and custom date range to Excel
 - **WHEN** an authenticated User opens the export drawer, chooses a custom start and end date, selects `喂养` and `护理`, and confirms export
 - **THEN** the client requests `GET /api/babies/:babyId/export/xlsx` with the chosen `start`, `end`, `categories`, and browser IANA `tz`, downloads the returned `.xlsx` file, and shows feedback if validation or download fails
+
+### Requirement: Contextual date-time anchoring for daily record lists and Quick Record
+The web application SHALL anchor contextual daily record duplication and date-group quick entry to the clicked row or day group's timestamp, adapt Quick Record time offsets to relative steppers on historical dates, and synchronize sleep start/end dates when changing one date would invalidate the interval.
+
+#### Scenario: Duplicate a historical feeding, care, or health record anchored to its timestamp
+- **WHEN** an authenticated User clicks「再记一笔」on a historical feeding, care, or health record row
+- **THEN** the Quick Record drawer prefills the row's structured fields (retaining `breast_side` while clearing `note`), anchors date and time to the clicked record's `recorded_at`, expands the date/time input row by default, displays a non-blocking warning while the timestamp still matches the source record, and hides the Batch Backfill switch banner
+
+#### Scenario: Duplicate a historical sleep record and carry anchor time across category tabs
+- **WHEN** an authenticated User clicks「再记一笔」on a historical sleep record row and optionally switches between the four Quick Record category tabs
+- **THEN** the Quick Record drawer prefills the clicked sleep record's original `started_at` and `ended_at` (preserving subtype, duration, and the one-tap「刚醒（设为现在）」action), clears `note`, displays a non-blocking warning while the interval matches the source record, and carries the anchored timestamp consistently when switching across feeding, sleep, care, and health tabs
+
+#### Scenario: Add a record from a historical date group header
+- **WHEN** an authenticated User clicks the compact「记一笔」action on a historical date group header in `/feeding`, `/sleep`, `/care`, or `/health`
+- **THEN** the Quick Record drawer opens in create mode inheriting the active subtype filter tab, anchors to the latest loaded record's timestamp in that day group (for sleep, setting `started_at` to that record's `started_at` and deriving `ended_at` clamped to now), and expands the date/time input row by default; clicking today's group header opens at the current time with the default collapsed state
+
+#### Scenario: Adjust historical Quick Record timestamps with relative steppers and sleep date linkage
+- **WHEN** an authenticated User edits or duplicates a record, opens Quick Record from a historical date group, or manually selects a non-today date, and adjusts timestamps via Quick Record time chips or sleep start/end date pickers
+- **THEN** the time offset picker offers a header「设为现在」action and relative stepper chips (`-1小时`, `-15分`, `+15分`, `+1小时`, crossing midnight automatically and disabling `+` options that exceed now), while changing a sleep start or end date preserves the prior day offset (clamped to today) only when leaving the opposite date unchanged would make the interval invalid (`<= 0` or `> 24h`) without overriding deliberate valid cross-midnight edits
+
+### Requirement: Unified Entry Guard confirmation dialog across daily record entry surfaces
+The web application SHALL intercept HTTP 409 `ENTRY_GUARD_WARNING` responses across Quick Record (create, duplicate, and edit), Batch Backfill, and Dashboard/Health one-tap actions, presenting all warnings in a single confirmation `AlertDialog` with local timestamps, direction, overlap, and baseline context before retrying with `force=true`.
+
+#### Scenario: Confirm or cancel suspected duplicate and outlier warnings in Quick Record and Batch Backfill
+- **WHEN** an authenticated User submits a record in Quick Record (create, duplicate, or edit mode) or Batch Backfill (`保存并继续`, `保存并关闭`, or `⌘/Ctrl+Enter`) and the server responds with HTTP 409 `ENTRY_GUARD_WARNING`
+- **THEN** the client keeps the drawer open with draft preserved, displays a unified `AlertDialog` listing every warning (with local time, `X 分钟前 / 同一时刻 / X 分钟后` direction, up to 3 closest matches plus total count, sleep overlap minutes, and outlier baseline context), returns to editing on「返回修改」, or retries with `?force=true` on「仍要保存」to complete the original submit flow while preserving Quick Record's duplicate-source-time banner and Batch Backfill's session-duplicate-time banner
+
+#### Scenario: Confirm or cancel Entry Guard warnings on Dashboard and Health one-tap actions
+- **WHEN** an authenticated User triggers a Dashboard one-tap tile (adaptive feeding, pee, poop, or bath) or a `/health` one-tap medicine preset and the server responds with HTTP 409 `ENTRY_GUARD_WARNING`
+- **THEN** the client opens the unified confirmation `AlertDialog` without persisting or showing a success toast, cancels cleanly without mutation on「取消」, or retries the exact snapshotted request with `?force=true` on「仍要保存」and shows the standard undoable success toast upon persistence

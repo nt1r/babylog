@@ -1,6 +1,6 @@
 import { subMinutes } from 'date-fns';
 import { DateTimeInputRow } from '@/components/date-time-input-row';
-import type { SleepFormState } from '@/components/quick-record/codecs/sleep';
+import { applySleepDateChange, type SleepFormState } from '@/components/quick-record/codecs/sleep';
 import { QuickChip, SegmentedControl } from '@/components/ui/choice-controls';
 import { FieldGroup } from '@/components/ui/field';
 import { SLEEP_SUBTYPE_OPTIONS } from '@/lib/categories';
@@ -107,7 +107,7 @@ export function SleepFields({
           maxDate={maxDate}
           dateAriaLabel="入睡日期"
           timeAriaLabel="入睡时间"
-          onDateChange={(nextDate) => onChange({ startDate: nextDate })}
+          onDateChange={(nextDate) => onChange(applySleepDateChange(state, 'startDate', nextDate, maxDate))}
           onTimeChange={(nextTime) => {
             const parsed = combineLocalDateTimeToISO(state.startDate, nextTime);
             onChange({
@@ -126,7 +126,7 @@ export function SleepFields({
           maxDate={maxDate}
           dateAriaLabel="醒来日期"
           timeAriaLabel="醒来时间"
-          onDateChange={(nextDate) => onChange({ endDate: nextDate })}
+          onDateChange={(nextDate) => onChange(applySleepDateChange(state, 'endDate', nextDate, maxDate))}
           onTimeChange={(nextTime) => onChange({ endTime: nextTime })}
         />
       </div>

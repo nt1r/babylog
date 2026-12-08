@@ -46,6 +46,10 @@ _Avoid_: Medical record
 The physical development and milestone workspace (`/growth`, sharing `health_records` storage with subtypes `growth` and `teeth`) recording physical measurements (`生长`: weight, height, head circumference) and teething milestones (`长牙`).
 _Avoid_: 身高体重 (as a subtype label; use only for individual measurement fields)
 
+**Entry Guard**:
+A soft-confirmation safeguard on Daily Record creation and edits that flags suspected near-time duplicates, overlapping Sleep intervals, and numeric outliers for User confirmation without blocking legitimate exceptions.
+_Avoid_: Duplicate check, form validation, anomaly filter
+
 ### Summaries & Insights
 
 **Daily Summary**:

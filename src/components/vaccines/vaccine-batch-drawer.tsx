@@ -156,6 +156,7 @@ export function VaccineBatchDrawer({
                 timeClearable
                 dateValue={draft.date}
                 timeValue={draft.time}
+                timeDefaultScrollTime="09:00"
                 onDateChange={(date) => patchDraft({ date })}
                 onTimeChange={(time) => patchDraft({ time })}
               />
