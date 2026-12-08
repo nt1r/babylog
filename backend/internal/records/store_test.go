@@ -65,12 +65,12 @@ func TestReadWindowBoundariesAndOverlap(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("create prev feeding: %v", err)
 	}
-	// 窗口起点整点：00:00:00 喂养（左闭区间，应落入今日窗口）
+	// 窗口起点整点：00:00:00 喂养（左闭区间，应落入今日窗口；与前一天 23:59:59 仅差 1 秒，需显式 Force 构造跨零点边界夹具）
 	if _, err := store.CreateFeeding(ctx, babyID, records.FeedingInput{
 		Subtype:    records.FeedingSubtypeFormula,
 		AmountML:   intPtr(120),
 		RecordedAt: "2026-11-23T00:00:00+08:00",
-	}); err != nil {
+	}, records.WriteOptions{Force: true}); err != nil {
 		t.Fatalf("create today feeding: %v", err)
 	}
 	// 跨夜睡眠：前一天 22:00 -> 今日 06:00（与今日窗口存在交集，应包含）
@@ -81,12 +81,12 @@ func TestReadWindowBoundariesAndOverlap(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("create cross-midnight sleep: %v", err)
 	}
-	// ended_at == dayStart 不构成交集，不应包含
+	// ended_at == dayStart 不构成交集，不应包含（刻意与上方跨夜睡眠重叠以核验边界筛选，故显式 Force）
 	if _, err := store.CreateSleep(ctx, babyID, records.SleepInput{
 		Subtype:   records.SleepSubtypeNap,
 		StartedAt: "2026-11-22T23:00:00+08:00",
 		EndedAt:   "2026-11-23T00:00:00+08:00",
-	}); err != nil {
+	}, records.WriteOptions{Force: true}); err != nil {
 		t.Fatalf("create boundary sleep: %v", err)
 	}
 	if _, err := store.CreateCare(ctx, babyID, records.CareInput{
