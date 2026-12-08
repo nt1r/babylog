@@ -108,22 +108,22 @@ export function TimeOffsetPicker({
       }}
       className="space-y-2 rounded-2xl border border-border/75 bg-muted/20 p-3"
     >
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-1.5 text-[13px] font-medium text-foreground">
-          <CalendarClock className="size-3.5 text-primary" aria-hidden="true" strokeWidth={1.8} />
-          <span>记录时间</span>
-          <span className="rounded-md bg-background/85 px-2 py-0.5 text-xs font-semibold text-foreground tabular-nums ring-1 ring-border/70">
+      <div className="flex flex-wrap items-center justify-between gap-1.5">
+        <div className="flex min-w-0 items-center gap-1.5 text-[13px] font-medium text-foreground">
+          <CalendarClock className="size-3.5 shrink-0 text-primary" aria-hidden="true" strokeWidth={1.8} />
+          <span className="shrink-0">记录时间</span>
+          <span className="rounded-md bg-background/85 px-1.5 py-0.5 text-xs font-semibold text-foreground tabular-nums ring-1 ring-border/70">
             {formatCompactDateTimeLabel(dateStr, timeStr)}
           </span>
         </div>
 
-        <div className="flex items-center gap-1.5">
+        <div className="ml-auto flex shrink-0 items-center gap-1">
           {isRelativeStepperMode ? (
             <button
               type="button"
               disabled={disabled}
               onClick={() => applyOffset(0)}
-              className="inline-flex h-7 cursor-pointer items-center rounded-full px-2 text-xs font-medium text-primary transition-colors hover:bg-accent/70 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50"
+              className="inline-flex h-7 cursor-pointer items-center rounded-full px-1.5 text-xs font-medium text-primary transition-colors hover:bg-accent/70 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50"
             >
               设为现在
             </button>
@@ -132,13 +132,13 @@ export function TimeOffsetPicker({
           <CollapsibleTrigger
             disabled={disabled}
             className={cn(
-              'inline-flex h-7 items-center gap-1 rounded-full border px-2.5 text-xs font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-50',
+              'inline-flex h-7 items-center gap-1 rounded-full border px-2 text-xs font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-50',
               expanded
                 ? 'border-primary/45 bg-accent/70 text-accent-foreground'
                 : 'border-border/80 bg-background/70 text-muted-foreground hover:border-primary/40 hover:text-foreground',
             )}
           >
-            <span>{expanded ? '收起自选' : '自选时间'}</span>
+            <span>{expanded ? '收起' : isRelativeStepperMode ? '自选' : '自选时间'}</span>
             <ChevronDown className="size-3.5 transition-transform duration-200 group-data-panel-open/collapsible-trigger:rotate-180" />
           </CollapsibleTrigger>
         </div>
