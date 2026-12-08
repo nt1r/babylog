@@ -14,6 +14,8 @@ export interface TimePickerProps {
   /** 受控时间值，格式为 HH:mm；为空字符串时展示占位提示。 */
   readonly value: string;
   readonly onChange: (nextTime: string) => void;
+  /** 值为空时打开面板的默认滚动锚点（HH:mm），仅滚到可视居中而不预选值；缺省时定位到当前本地时分。 */
+  readonly defaultScrollTime?: string;
   readonly placeholder?: string;
   readonly size?: 'default' | 'sm';
   readonly clearable?: boolean;
@@ -26,11 +28,18 @@ export interface TimePickerProps {
   readonly className?: string;
 }
 
-function scrollColumnToActive(container: HTMLDivElement | null) {
+function readCurrentLocalTime(): { readonly hour: number; readonly minute: number } {
+  const now = new Date();
+  return { hour: now.getHours(), minute: now.getMinutes() };
+}
+
+function scrollColumnToTarget(container: HTMLDivElement | null) {
   if (!container) return;
-  const activeBtn = container.querySelector<HTMLElement>('[data-active="true"]');
-  if (!activeBtn) return;
-  const offset = activeBtn.offsetTop - container.clientHeight / 2 + activeBtn.clientHeight / 2;
+  const targetBtn =
+    container.querySelector<HTMLElement>('[data-active="true"]') ??
+    container.querySelector<HTMLElement>('[data-scroll-target="true"]');
+  if (!targetBtn) return;
+  const offset = targetBtn.offsetTop - container.clientHeight / 2 + targetBtn.clientHeight / 2;
   container.scrollTop = Math.max(0, offset);
 }
 
@@ -43,6 +52,7 @@ export function TimePicker({
   id,
   value,
   onChange,
+  defaultScrollTime,
   placeholder = '选择时间',
   size = 'default',
   clearable = false,
@@ -55,25 +65,33 @@ export function TimePicker({
 }: TimePickerProps) {
   const isMobile = useIsMobile();
   const [open, setOpen] = useState(false);
+  const [openedFallbackTime, setOpenedFallbackTime] = useState(readCurrentLocalTime);
 
   const hourListRef = useRef<HTMLDivElement>(null);
   const minuteListRef = useRef<HTMLDivElement>(null);
 
   const parsed = useMemo(() => parseLocalTimeKey(value), [value]);
+  const scrollAnchor = useMemo(
+    () => (defaultScrollTime ? parseLocalTimeKey(defaultScrollTime) : undefined) ?? openedFallbackTime,
+    [defaultScrollTime, openedFallbackTime],
+  );
   const showInlineClear = clearable && Boolean(value) && !disabled;
   const displayText = parsed ? value : placeholder;
 
-  // 打开面板或跨断点切换容器时，将已选小时与分钟滚动到各自列表中间，减少翻找步数。
+  // 打开面板或跨断点切换容器时，将已选（或空值上下文锚点）小时与分钟滚动到各自列表中间，减少翻找步数。
   useEffect(() => {
     if (!open) return;
     const frame = window.requestAnimationFrame(() => {
-      scrollColumnToActive(hourListRef.current);
-      scrollColumnToActive(minuteListRef.current);
+      scrollColumnToTarget(hourListRef.current);
+      scrollColumnToTarget(minuteListRef.current);
     });
     return () => window.cancelAnimationFrame(frame);
   }, [open, isMobile]);
 
   const handleOpenChange = useCallback((nextOpen: boolean) => {
+    if (nextOpen) {
+      setOpenedFallbackTime(readCurrentLocalTime());
+    }
     setOpen(nextOpen);
   }, []);
 
@@ -82,17 +100,17 @@ export function TimePicker({
     const minute = parsed?.minute ?? 0;
     onChange(formatLocalTimeKey(hour, minute));
     if (wasEmpty) {
-      window.requestAnimationFrame(() => scrollColumnToActive(minuteListRef.current));
+      window.requestAnimationFrame(() => scrollColumnToTarget(minuteListRef.current));
     }
   }
 
   function handleSelectMinute(minute: number) {
     const wasEmpty = !parsed;
-    const hour = parsed?.hour ?? new Date().getHours();
+    const hour = parsed?.hour ?? scrollAnchor.hour;
     onChange(formatLocalTimeKey(hour, minute));
-    // 空值先选分钟时会自动补齐当前小时，补滚小时列让自动选中的小时可见。
+    // 空值先选分钟时沿用上下文锚点小时并补滚小时列，确保自动选中的小时立即可见。
     if (wasEmpty) {
-      window.requestAnimationFrame(() => scrollColumnToActive(hourListRef.current));
+      window.requestAnimationFrame(() => scrollColumnToTarget(hourListRef.current));
     }
   }
 
@@ -108,7 +126,11 @@ export function TimePicker({
   }
 
   function resolvePopoverInitialFocus() {
-    return hourListRef.current?.querySelector<HTMLElement>('[data-active="true"]') ?? true;
+    return (
+      hourListRef.current?.querySelector<HTMLElement>('[data-active="true"]') ??
+      hourListRef.current?.querySelector<HTMLElement>('[data-scroll-target="true"]') ??
+      true
+    );
   }
 
   const footer = (
@@ -186,12 +208,14 @@ export function TimePicker({
           >
             {HOURS.map((hour) => {
               const active = parsed?.hour === hour;
+              const isScrollTarget = !parsed && scrollAnchor.hour === hour;
               const label = String(hour).padStart(2, '0');
               return (
                 <button
                   key={hour}
                   type="button"
                   data-active={active ? 'true' : undefined}
+                  data-scroll-target={isScrollTarget ? 'true' : undefined}
                   aria-label={`${label} 时`}
                   aria-pressed={active}
                   onClick={() => handleSelectHour(hour)}
@@ -223,12 +247,14 @@ export function TimePicker({
           >
             {MINUTES.map((minute) => {
               const active = parsed?.minute === minute;
+              const isScrollTarget = !parsed && scrollAnchor.minute === minute;
               const label = String(minute).padStart(2, '0');
               return (
                 <button
                   key={minute}
                   type="button"
                   data-active={active ? 'true' : undefined}
+                  data-scroll-target={isScrollTarget ? 'true' : undefined}
                   aria-label={`${label} 分`}
                   aria-pressed={active}
                   onClick={() => handleSelectMinute(minute)}

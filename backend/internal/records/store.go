@@ -215,11 +215,55 @@ func deleteRecord[T any](s *Store, ctx context.Context, babyID, id int64) error 
 	return nil
 }
 
+// resolveWriteOptions 汇总可选写入选项（省略时默认开启 Entry Guard）。
+func resolveWriteOptions(opts []WriteOptions) WriteOptions {
+	var out WriteOptions
+	for _, o := range opts {
+		if o.Force {
+			out.Force = true
+		}
+	}
+	return out
+}
+
+// createRecord 是四类记录共用的泛型创建模板（类型参数 T 为具体记录结构体）：
+// 在单个事务内顺序执行可选 Entry Guard 校验与落库，命中守卫时返回 [*EntryGuardError] 并回滚事务。
+func createRecord[T any](
+	s *Store,
+	ctx context.Context,
+	rec *T,
+	force bool,
+	guard func(tx *gorm.DB) ([]EntryGuardWarning, error),
+) (*T, error) {
+	if txErr := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if !force && guard != nil {
+			warnings, guardErr := guard(tx)
+			if guardErr != nil {
+				return guardErr
+			}
+			if len(warnings) > 0 {
+				return &EntryGuardError{Warnings: warnings}
+			}
+		}
+		return tx.Create(rec).Error
+	}); txErr != nil {
+		return nil, txErr
+	}
+	return rec, nil
+}
+
 // updateRecord 是四类记录共用的泛型更新模板（类型参数 T 为具体记录结构体）：
-// 在单个事务内完成「按 babyID+id 读取 → apply 回调写入新字段 → 显式 Select(cols) 落库」。
+// 在单个事务内完成「按 babyID+id 读取 → 可选 Entry Guard 校验 → apply 回调写入新字段 → 显式 Select(cols) 落库」。
 // GORM 默认的 Updates(&struct) 会跳过 nil 指针字段，因此必须传入全量可编辑列清单 cols，
 // 保证跨子类型切换时（如母乳改配方奶）废弃可空列在 SQLite 中被显式置为 NULL。
-func updateRecord[T any](s *Store, ctx context.Context, babyID, id int64, cols []string, apply func(*T)) (*T, error) {
+func updateRecord[T any](
+	s *Store,
+	ctx context.Context,
+	babyID, id int64,
+	cols []string,
+	guard func(tx *gorm.DB, existing *T) error,
+	apply func(*T),
+) (*T, error) {
 	var rec T
 	txErr := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := tx.Where("id = ? AND baby_id = ?", id, babyID).First(&rec).Error; err != nil {
@@ -227,6 +271,11 @@ func updateRecord[T any](s *Store, ctx context.Context, babyID, id int64, cols [
 				return ErrNotFound
 			}
 			return err
+		}
+		if guard != nil {
+			if err := guard(tx, &rec); err != nil {
+				return err
+			}
 		}
 		apply(&rec)
 		return tx.Model(&rec).Select(cols).Updates(&rec).Error
@@ -389,29 +438,58 @@ func buildFeedingRecord(babyID int64, clean FeedingInput, ts string) FeedingReco
 	}
 }
 
-// CreateFeeding 校验并持久化一条喂养记录，校验不通过返回 [*ValidationError]。
-func (s *Store) CreateFeeding(ctx context.Context, babyID int64, in FeedingInput) (*FeedingRecord, error) {
+// CreateFeeding 校验并持久化一条喂养记录；校验不通过返回 [*ValidationError]，命中 Entry Guard 返回 [*EntryGuardError]。
+func (s *Store) CreateFeeding(ctx context.Context, babyID int64, in FeedingInput, opts ...WriteOptions) (*FeedingRecord, error) {
 	now := s.now()
 	clean, err := validateFeeding(in, now)
 	if err != nil {
 		return nil, err
 	}
+	wo := resolveWriteOptions(opts)
 	rec := buildFeedingRecord(babyID, clean, timeutil.FormatUTC(now))
-	if err := s.db.WithContext(ctx).Create(&rec).Error; err != nil {
-		return nil, err
-	}
-	return &rec, nil
+	return createRecord(s, ctx, &rec, wo.Force, func(tx *gorm.DB) ([]EntryGuardWarning, error) {
+		return checkFeedingGuardTx(tx, feedingGuardCheck{
+			babyID:       babyID,
+			input:        clean,
+			checkDup:     true,
+			checkOutlier: true,
+		})
+	})
 }
 
-// UpdateFeeding 校验并在事务内更新指定喂养记录（跨子类型切换时清空废弃可空列），
-// 校验失败返回 [*ValidationError]，记录不存在或不属于当前宝宝返回 [ErrNotFound]。
-func (s *Store) UpdateFeeding(ctx context.Context, babyID, id int64, in FeedingInput) (*FeedingRecord, error) {
+// UpdateFeeding 校验并在事务内更新指定喂养记录（跨子类型切换时清空废弃可空列，并按脏字段作用域执行 Entry Guard），
+// 校验失败返回 [*ValidationError]，命中 Entry Guard 返回 [*EntryGuardError]，记录不存在或不属于当前宝宝返回 [ErrNotFound]。
+func (s *Store) UpdateFeeding(ctx context.Context, babyID, id int64, in FeedingInput, opts ...WriteOptions) (*FeedingRecord, error) {
 	now := s.now()
 	clean, err := validateFeeding(in, now)
 	if err != nil {
 		return nil, err
 	}
-	return updateRecord(s, ctx, babyID, id, feedingUpdateCols, func(rec *FeedingRecord) {
+	wo := resolveWriteOptions(opts)
+	var guard func(tx *gorm.DB, existing *FeedingRecord) error
+	if !wo.Force {
+		guard = func(tx *gorm.DB, existing *FeedingRecord) error {
+			checkDup, checkOutlier := feedingEditGuardScope(*existing, clean)
+			if !checkDup && !checkOutlier {
+				return nil
+			}
+			warnings, guardErr := checkFeedingGuardTx(tx, feedingGuardCheck{
+				babyID:       babyID,
+				excludeID:    existing.ID,
+				input:        clean,
+				checkDup:     checkDup,
+				checkOutlier: checkOutlier,
+			})
+			if guardErr != nil {
+				return guardErr
+			}
+			if len(warnings) > 0 {
+				return &EntryGuardError{Warnings: warnings}
+			}
+			return nil
+		}
+	}
+	return updateRecord(s, ctx, babyID, id, feedingUpdateCols, guard, func(rec *FeedingRecord) {
 		rec.Subtype = clean.Subtype
 		rec.FeedingMode = clean.FeedingMode
 		rec.BreastSide = clean.BreastSide
@@ -447,13 +525,14 @@ var sleepUpdateCols = []string{
 	"subtype", "started_at", "ended_at", "duration_min", "note", "updated_at",
 }
 
-// CreateSleep 校验并持久化一条睡眠记录（自动计算时长），校验不通过返回 [*ValidationError]。
-func (s *Store) CreateSleep(ctx context.Context, babyID int64, in SleepInput) (*SleepRecord, error) {
+// CreateSleep 校验并持久化一条睡眠记录（自动计算时长），校验不通过返回 [*ValidationError]，命中 Entry Guard 返回 [*EntryGuardError]。
+func (s *Store) CreateSleep(ctx context.Context, babyID int64, in SleepInput, opts ...WriteOptions) (*SleepRecord, error) {
 	now := s.now()
 	clean, durationMin, err := validateSleep(in, now)
 	if err != nil {
 		return nil, err
 	}
+	wo := resolveWriteOptions(opts)
 	ts := timeutil.FormatUTC(now)
 	rec := SleepRecord{
 		BabyID:      babyID,
@@ -465,21 +544,38 @@ func (s *Store) CreateSleep(ctx context.Context, babyID int64, in SleepInput) (*
 		CreatedAt:   ts,
 		UpdatedAt:   ts,
 	}
-	if err := s.db.WithContext(ctx).Create(&rec).Error; err != nil {
-		return nil, err
-	}
-	return &rec, nil
+	return createRecord(s, ctx, &rec, wo.Force, func(tx *gorm.DB) ([]EntryGuardWarning, error) {
+		return checkSleepGuardTx(tx, babyID, 0, clean, durationMin, true, true)
+	})
 }
 
-// UpdateSleep 校验并在事务内更新指定睡眠记录与时长，
-// 校验失败返回 [*ValidationError]，未命中时返回 [ErrNotFound]。
-func (s *Store) UpdateSleep(ctx context.Context, babyID, id int64, in SleepInput) (*SleepRecord, error) {
+// UpdateSleep 校验并在事务内更新指定睡眠记录与时长（按脏字段作用域执行 Entry Guard），
+// 校验失败返回 [*ValidationError]，命中 Entry Guard 返回 [*EntryGuardError]，未命中时返回 [ErrNotFound]。
+func (s *Store) UpdateSleep(ctx context.Context, babyID, id int64, in SleepInput, opts ...WriteOptions) (*SleepRecord, error) {
 	now := s.now()
 	clean, durationMin, err := validateSleep(in, now)
 	if err != nil {
 		return nil, err
 	}
-	return updateRecord(s, ctx, babyID, id, sleepUpdateCols, func(rec *SleepRecord) {
+	wo := resolveWriteOptions(opts)
+	var guard func(tx *gorm.DB, existing *SleepRecord) error
+	if !wo.Force {
+		guard = func(tx *gorm.DB, existing *SleepRecord) error {
+			checkOverlap, checkOutlier := sleepEditGuardScope(*existing, clean, durationMin)
+			if !checkOverlap && !checkOutlier {
+				return nil
+			}
+			warnings, guardErr := checkSleepGuardTx(tx, babyID, existing.ID, clean, durationMin, checkOverlap, checkOutlier)
+			if guardErr != nil {
+				return guardErr
+			}
+			if len(warnings) > 0 {
+				return &EntryGuardError{Warnings: warnings}
+			}
+			return nil
+		}
+	}
+	return updateRecord(s, ctx, babyID, id, sleepUpdateCols, guard, func(rec *SleepRecord) {
 		rec.Subtype = clean.Subtype
 		rec.StartedAt = clean.StartedAt
 		rec.EndedAt = clean.EndedAt
@@ -570,23 +666,23 @@ func buildCareRecord(babyID int64, clean CareInput, ts string) CareRecord {
 	}
 }
 
-// CreateCare 校验并持久化一条日常护理记录，校验不通过返回 [*ValidationError]。
-func (s *Store) CreateCare(ctx context.Context, babyID int64, in CareInput) (*CareRecord, error) {
+// CreateCare 校验并持久化一条日常护理记录，校验不通过返回 [*ValidationError]，命中 Entry Guard 返回 [*EntryGuardError]。
+func (s *Store) CreateCare(ctx context.Context, babyID int64, in CareInput, opts ...WriteOptions) (*CareRecord, error) {
 	now := s.now()
 	clean, err := validateCare(in, now)
 	if err != nil {
 		return nil, err
 	}
+	wo := resolveWriteOptions(opts)
 	rec := buildCareRecord(babyID, clean, timeutil.FormatUTC(now))
-	if err := s.db.WithContext(ctx).Create(&rec).Error; err != nil {
-		return nil, err
-	}
-	return &rec, nil
+	return createRecord(s, ctx, &rec, wo.Force, func(tx *gorm.DB) ([]EntryGuardWarning, error) {
+		return checkCareGuardTx(tx, babyID, 0, clean, true, nil, nil)
+	})
 }
 
 // BatchCreate 校验并在单个 SQLite 事务内原子持久化多条喂养与护理记录；
-// 任一条记录校验失败或写入异常均完整回滚，确保不残留半截脏数据。
-func (s *Store) BatchCreate(ctx context.Context, babyID int64, in BatchCreateInput) (*BatchCreateResult, error) {
+// 未开启 Force 时在事务内统一执行库内与批内 Entry Guard 检查，任一条校验失败、命中守卫或写入异常均完整回滚。
+func (s *Store) BatchCreate(ctx context.Context, babyID int64, in BatchCreateInput, opts ...WriteOptions) (*BatchCreateResult, error) {
 	if babyID <= 0 {
 		return nil, &ValidationError{Message: "无效的宝宝编号"}
 	}
@@ -595,12 +691,22 @@ func (s *Store) BatchCreate(ctx context.Context, babyID int64, in BatchCreateInp
 	if err != nil {
 		return nil, err
 	}
+	wo := resolveWriteOptions(opts)
 
 	ts := timeutil.FormatUTC(now)
 	feedings := make([]FeedingRecord, 0, len(clean.Feedings))
 	cares := make([]CareRecord, 0, len(clean.Cares))
 
 	if txErr := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if !wo.Force {
+			warnings, guardErr := checkBatchGuardTx(tx, babyID, clean)
+			if guardErr != nil {
+				return guardErr
+			}
+			if len(warnings) > 0 {
+				return &EntryGuardError{Warnings: warnings}
+			}
+		}
 		for _, item := range clean.Feedings {
 			rec := buildFeedingRecord(babyID, item, ts)
 			if err := tx.Create(&rec).Error; err != nil {
@@ -626,15 +732,32 @@ func (s *Store) BatchCreate(ctx context.Context, babyID int64, in BatchCreateInp
 	}, nil
 }
 
-// UpdateCare 校验并在事务内更新指定护理记录（跨子类型切换时清空废弃可空列），
-// 校验失败返回 [*ValidationError]，未命中时返回 [ErrNotFound]。
-func (s *Store) UpdateCare(ctx context.Context, babyID, id int64, in CareInput) (*CareRecord, error) {
+// UpdateCare 校验并在事务内更新指定护理记录（跨子类型切换时清空废弃可空列，并按脏字段作用域执行 Entry Guard），
+// 校验失败返回 [*ValidationError]，命中 Entry Guard 返回 [*EntryGuardError]，未命中时返回 [ErrNotFound]。
+func (s *Store) UpdateCare(ctx context.Context, babyID, id int64, in CareInput, opts ...WriteOptions) (*CareRecord, error) {
 	now := s.now()
 	clean, err := validateCare(in, now)
 	if err != nil {
 		return nil, err
 	}
-	return updateRecord(s, ctx, babyID, id, careUpdateCols, func(rec *CareRecord) {
+	wo := resolveWriteOptions(opts)
+	var guard func(tx *gorm.DB, existing *CareRecord) error
+	if !wo.Force {
+		guard = func(tx *gorm.DB, existing *CareRecord) error {
+			if !careEditGuardScope(*existing, clean) {
+				return nil
+			}
+			warnings, guardErr := checkCareGuardTx(tx, babyID, existing.ID, clean, true, nil, nil)
+			if guardErr != nil {
+				return guardErr
+			}
+			if len(warnings) > 0 {
+				return &EntryGuardError{Warnings: warnings}
+			}
+			return nil
+		}
+	}
+	return updateRecord(s, ctx, babyID, id, careUpdateCols, guard, func(rec *CareRecord) {
 		rec.Subtype = clean.Subtype
 		rec.DiaperKind = clean.DiaperKind
 		rec.StoolConsistency = clean.StoolConsistency
@@ -669,13 +792,14 @@ var healthUpdateCols = []string{
 	"recorded_at", "note", "updated_at",
 }
 
-// CreateHealth 校验并持久化一条健康或生长记录，校验不通过返回 [*ValidationError]。
-func (s *Store) CreateHealth(ctx context.Context, babyID int64, in HealthInput) (*HealthRecord, error) {
+// CreateHealth 校验并持久化一条健康或生长记录；仅对体温与用药执行 Entry Guard，生长与长牙直接跳过。
+func (s *Store) CreateHealth(ctx context.Context, babyID int64, in HealthInput, opts ...WriteOptions) (*HealthRecord, error) {
 	now := s.now()
 	clean, err := validateHealth(in, now)
 	if err != nil {
 		return nil, err
 	}
+	wo := resolveWriteOptions(opts)
 	ts := timeutil.FormatUTC(now)
 	rec := HealthRecord{
 		BabyID:         babyID,
@@ -692,21 +816,38 @@ func (s *Store) CreateHealth(ctx context.Context, babyID int64, in HealthInput) 
 		CreatedAt:      ts,
 		UpdatedAt:      ts,
 	}
-	if err := s.db.WithContext(ctx).Create(&rec).Error; err != nil {
-		return nil, err
-	}
-	return &rec, nil
+	return createRecord(s, ctx, &rec, wo.Force, func(tx *gorm.DB) ([]EntryGuardWarning, error) {
+		return checkHealthGuardTx(tx, babyID, 0, clean, true, true)
+	})
 }
 
-// UpdateHealth 校验并在事务内更新指定健康或生长记录（跨子类型切换时清空废弃可空列），
-// 校验失败返回 [*ValidationError]，未命中时返回 [ErrNotFound]。
-func (s *Store) UpdateHealth(ctx context.Context, babyID, id int64, in HealthInput) (*HealthRecord, error) {
+// UpdateHealth 校验并在事务内更新指定健康或生长记录（跨子类型切换时清空废弃可空列，仅对体温与用药按脏字段执行 Entry Guard），
+// 校验失败返回 [*ValidationError]，命中 Entry Guard 返回 [*EntryGuardError]，未命中时返回 [ErrNotFound]。
+func (s *Store) UpdateHealth(ctx context.Context, babyID, id int64, in HealthInput, opts ...WriteOptions) (*HealthRecord, error) {
 	now := s.now()
 	clean, err := validateHealth(in, now)
 	if err != nil {
 		return nil, err
 	}
-	return updateRecord(s, ctx, babyID, id, healthUpdateCols, func(rec *HealthRecord) {
+	wo := resolveWriteOptions(opts)
+	var guard func(tx *gorm.DB, existing *HealthRecord) error
+	if !wo.Force {
+		guard = func(tx *gorm.DB, existing *HealthRecord) error {
+			checkDup, checkOutlier := healthEditGuardScope(*existing, clean)
+			if !checkDup && !checkOutlier {
+				return nil
+			}
+			warnings, guardErr := checkHealthGuardTx(tx, babyID, existing.ID, clean, checkDup, checkOutlier)
+			if guardErr != nil {
+				return guardErr
+			}
+			if len(warnings) > 0 {
+				return &EntryGuardError{Warnings: warnings}
+			}
+			return nil
+		}
+	}
+	return updateRecord(s, ctx, babyID, id, healthUpdateCols, guard, func(rec *HealthRecord) {
 		rec.Subtype = clean.Subtype
 		rec.TemperatureC = clean.TemperatureC
 		rec.MedicineName = clean.MedicineName

@@ -12,6 +12,7 @@ import {
   DashboardVaccineCard,
   PostVaccineTempCueBar,
 } from '@/components/dashboard/growth-immunity-section';
+import { EntryGuardDialog } from '@/components/entry-guard/entry-guard-dialog';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader } from '@/components/ui/card';
 import { type ChartConfig, ChartContainer, ChartTooltip } from '@/components/ui/chart';
@@ -104,7 +105,7 @@ function DashboardPage() {
   const openCreate = useOverlayStore((state) => state.openQuickCreate);
   const openBatch = useOverlayStore((state) => state.openBatchRecord);
   const openGrowthCreate = useOverlayStore((state) => state.openGrowthCreate);
-  const { busyKey: quickBusyKey, trigger: triggerOneTap } = useOneTapRecord();
+  const { busyKey: quickBusyKey, trigger: triggerOneTap, guardDialogProps } = useOneTapRecord();
   const [trendTab, setTrendTab] = useState<DashboardTrendTab>('feeding');
   const [trendDays, setTrendDays] = useState<7 | 30>(7);
   // 每分钟刷新一次本地时钟，确保「距上次喂奶/换尿布 X 分钟前」与昼夜插画在数据无变更时也能实时更新。
@@ -157,7 +158,7 @@ function DashboardPage() {
             type="button"
             variant="outline"
             size="sm"
-            onClick={openBatch}
+            onClick={() => openBatch()}
             className="h-7 gap-1.5 rounded-full px-2.5 text-xs"
           >
             <ClipboardList className="size-3.5 text-primary" strokeWidth={1.8} />
@@ -400,6 +401,8 @@ function DashboardPage() {
           onOpenCreate={openGrowthCreate}
         />
       </div>
+
+      <EntryGuardDialog {...guardDialogProps} />
     </div>
   );
 }

@@ -1,5 +1,6 @@
 import { createFileRoute } from '@tanstack/react-router';
 import { Pill, Zap } from 'lucide-react';
+import { EntryGuardDialog } from '@/components/entry-guard/entry-guard-dialog';
 import { RecordListPage, type RecordRowDescriptor } from '@/components/record-list-page';
 import { Spinner } from '@/components/ui/spinner';
 import { useOneTapRecord } from '@/hooks/use-one-tap-record';
@@ -71,7 +72,7 @@ function buildMedicineOneTapAction(med: MedicinePreset): OneTapRecordAction<stri
 
 function HealthPage() {
   const defaultsQuery = useSmartDefaultsQuery();
-  const { busyKey: busyMedName, trigger: triggerOneTap } = useOneTapRecord();
+  const { busyKey: busyMedName, trigger: triggerOneTap, guardDialogProps } = useOneTapRecord();
 
   const quickMedicines = (defaultsQuery.data?.health.recent_medicines ?? []).slice(0, 3);
 
@@ -135,6 +136,8 @@ function HealthPage() {
           return `将删除 ${formatLocalDateTimeShort(rec.recorded_at)} 的「${info.badge} · ${info.title}」，删除后不可恢复。`;
         }}
       />
+
+      <EntryGuardDialog {...guardDialogProps} />
     </div>
   );
 }

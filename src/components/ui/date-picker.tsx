@@ -13,6 +13,8 @@ export interface DatePickerProps {
   /** 受控日期值，格式为 YYYY-MM-DD；为空字符串时展示占位提示。 */
   readonly value: string;
   readonly onChange: (nextDate: string) => void;
+  /** 未选中日期时打开日历的默认定位日期（YYYY-MM-DD），仅定位月份而不预选值。 */
+  readonly defaultMonth?: string;
   readonly min?: string;
   readonly max?: string;
   readonly placeholder?: string;
@@ -37,6 +39,7 @@ export function DatePicker({
   id,
   value,
   onChange,
+  defaultMonth,
   min,
   max,
   placeholder = '选择日期',
@@ -54,7 +57,10 @@ export function DatePicker({
   const [open, setOpen] = useState(false);
 
   const selectedDate = useMemo(() => parseLocalDateKey(value), [value]);
-  const [displayMonth, setDisplayMonth] = useState<Date>(() => resolveInitialCalendarMonth(selectedDate, min, max));
+  const fallbackDate = useMemo(() => (defaultMonth ? parseLocalDateKey(defaultMonth) : undefined), [defaultMonth]);
+  const [displayMonth, setDisplayMonth] = useState<Date>(() =>
+    resolveInitialCalendarMonth(selectedDate, min, max, undefined, fallbackDate),
+  );
 
   const disabledMatcher = useMemo<Matcher | Matcher[] | undefined>(() => {
     const matchers: Matcher[] = [];
@@ -70,14 +76,17 @@ export function DatePicker({
     const now = new Date();
     const minDate = min ? parseLocalDateKey(min) : undefined;
     const maxDate = max ? parseLocalDateKey(max) : undefined;
-    // 未指定 min/max 时以当前年 [-15, +12] 为下拉年份兜底范围，并向已选年份自动扩界防止无法回显。
-    const fallbackStartYear = Math.min(now.getFullYear() - 15, selectedDate?.getFullYear() ?? now.getFullYear());
-    const fallbackEndYear = Math.max(now.getFullYear() + 12, selectedDate?.getFullYear() ?? now.getFullYear());
+    // 未指定 min/max 时以当前年 [-15, +12] 为下拉年份兜底范围，并向已选与默认定位年份自动扩界防止无法回显。
+    const anchorYears = [selectedDate?.getFullYear(), fallbackDate?.getFullYear()].filter(
+      (year): year is number => year !== undefined,
+    );
+    const fallbackStartYear = Math.min(now.getFullYear() - 15, ...anchorYears);
+    const fallbackEndYear = Math.max(now.getFullYear() + 12, ...anchorYears);
     return {
       startMonth: minDate ? new Date(minDate.getFullYear(), minDate.getMonth(), 1) : new Date(fallbackStartYear, 0, 1),
       endMonth: maxDate ? new Date(maxDate.getFullYear(), maxDate.getMonth(), 1) : new Date(fallbackEndYear, 11, 1),
     };
-  }, [min, max, selectedDate]);
+  }, [min, max, selectedDate, fallbackDate]);
 
   const canPickToday = showTodayAction && isDateKeyWithinBounds(formatLocalDateKey(new Date()), min, max);
   const showInlineClear = clearable && Boolean(value) && !disabled;
@@ -86,11 +95,11 @@ export function DatePicker({
   const handleOpenChange = useCallback(
     (nextOpen: boolean) => {
       if (nextOpen) {
-        setDisplayMonth(resolveInitialCalendarMonth(selectedDate, min, max));
+        setDisplayMonth(resolveInitialCalendarMonth(selectedDate, min, max, undefined, fallbackDate));
       }
       setOpen(nextOpen);
     },
-    [selectedDate, min, max],
+    [selectedDate, min, max, fallbackDate],
   );
 
   function handleSelect(nextDate: Date | undefined) {

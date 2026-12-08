@@ -197,14 +197,18 @@ export type EditableRecord = {
 }[RecordCategory];
 
 export type SaveRecordRequest =
-  | { readonly category: 'feeding'; readonly id?: number; readonly payload: FeedingInput }
-  | { readonly category: 'sleep'; readonly id?: number; readonly payload: SleepInput }
-  | { readonly category: 'care'; readonly id?: number; readonly payload: CareInput }
-  | { readonly category: 'health'; readonly id?: number; readonly payload: HealthInput };
+  | { readonly category: 'feeding'; readonly id?: number; readonly payload: FeedingInput; readonly force?: boolean }
+  | { readonly category: 'sleep'; readonly id?: number; readonly payload: SleepInput; readonly force?: boolean }
+  | { readonly category: 'care'; readonly id?: number; readonly payload: CareInput; readonly force?: boolean }
+  | { readonly category: 'health'; readonly id?: number; readonly payload: HealthInput; readonly force?: boolean };
 
 export interface BatchCreateRecordsInput {
   readonly feedings: readonly FeedingInput[];
   readonly cares: readonly CareInput[];
+}
+
+interface BatchCreateRecordsVariables extends BatchCreateRecordsInput {
+  readonly force?: boolean;
 }
 
 interface BatchCreateRecordsResult {
@@ -307,6 +311,7 @@ async function saveRecord(babyId: number, req: SaveRecordRequest): Promise<Recor
   const method = req.id !== undefined ? 'PUT' : 'POST';
   const res = await babyApiRequest<{ record: RecordOf<RecordCategory> }>(babyId, subPath, {
     method,
+    query: req.force ? { force: 'true' } : undefined,
     body: req.payload,
   });
   return res.record;
@@ -405,8 +410,14 @@ export function useDeleteRecordMutation() {
 /** 单事务批量创建喂养与护理记录，成功后统一刷新列表、智能默认值与首页看板缓存。 */
 export function useBatchCreateRecordsMutation() {
   return useBabyMutation({
-    mutationFn: (babyId, input: BatchCreateRecordsInput) =>
-      babyApiRequest<BatchCreateRecordsResult>(babyId, '/records/batch', { method: 'POST', body: input }),
+    mutationFn: (babyId, variables: BatchCreateRecordsVariables) => {
+      const { force, ...body } = variables;
+      return babyApiRequest<BatchCreateRecordsResult>(babyId, '/records/batch', {
+        method: 'POST',
+        query: force ? { force: 'true' } : undefined,
+        body,
+      });
+    },
     invalidate: 'records',
   });
 }

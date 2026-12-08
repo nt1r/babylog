@@ -30,6 +30,7 @@ export function parseCliArgs(argv) {
   let outDir = '';
   let budgetMs = 2500;
   let disableAnimations = false;
+  let failOnOverflow = false;
   let views = [...DEFAULT_VIEWS];
   let selfTest = false;
   let showHelp = false;
@@ -55,16 +56,18 @@ export function parseCliArgs(argv) {
       if (list.length > 0) views = list;
     } else if (arg === '--no-animations') {
       disableAnimations = true;
+    } else if (arg === '--fail-on-overflow') {
+      failOnOverflow = true;
     } else if (!arg.startsWith('-') && !entryFile) {
       entryFile = arg;
     }
   }
 
-  return { entryFile, outDir, budgetMs, disableAnimations, views, selfTest, showHelp };
+  return { entryFile, outDir, budgetMs, disableAnimations, failOnOverflow, views, selfTest, showHelp };
 }
 
 /**
- * 根据视口名称与宿主机平台生成截屏规格（macOS 无头 Chrome 最小窗宽约 500px，窄屏靠页面内 390px 容器约束）。
+ * 根据视口名称与宿主机平台生成截屏规格（macOS 无头 Chrome 最小窗宽约 500px，窄屏靠页面内 390px 容器与 Portal 样式约束）。
  * @param {string} viewName
  * @param {string} platform
  */
@@ -72,6 +75,7 @@ export function buildViewSpec(viewName, platform = process.platform) {
   const isMobile = viewName.startsWith('mobile-');
   const isDark = viewName.endsWith('-dark');
   const query = new URLSearchParams();
+  query.set('view', viewName);
   if (isDark) query.set('theme', 'dark');
   if (isMobile) query.set('viewport', 'mobile');
   const qs = query.toString();
@@ -79,17 +83,22 @@ export function buildViewSpec(viewName, platform = process.platform) {
 
   return {
     name: viewName,
-    querySuffix: qs ? `?${qs}` : '',
+    querySuffix: `?${qs}`,
     windowSize,
     fileName: `${viewName}.png`,
   };
 }
 
-/** 构造预览页最小 HTML 骨架：在 React 挂载前同步写入暗色类名与窄屏容器样式，避免首帧闪烁。 */
-export function buildPreviewHtml(disableAnimations) {
+/**
+ * 构造预览页最小 HTML 骨架：
+ * - 在 React 挂载前同步写入暗色类名与 390px 窄屏容器约束（覆盖 #root 及挂载于 body 下的 Base UI Drawer/Dialog Portal）；
+ * - 通过不受 window.fetch Mock 影响的 navigator.sendBeacon 回报横向溢出（scrollWidth > clientWidth）检测结果。
+ */
+export function buildPreviewHtml(disableAnimations, budgetMs = 2500) {
   const animStyle = disableAnimations
     ? '*, *::before, *::after { transition-duration: 0s !important; animation-duration: 0s !important; }'
     : '';
+  const probeDelayMs = Math.max(300, budgetMs - 250);
   return [
     '<!doctype html>',
     '<html lang="zh-CN">',
@@ -101,11 +110,34 @@ export function buildPreviewHtml(disableAnimations) {
     '  const p = new URLSearchParams(window.location.search);',
     "  if (p.get('theme') === 'dark') document.documentElement.classList.add('dark');",
     "  if (p.get('viewport') === 'mobile') document.documentElement.setAttribute('data-preview-mobile', '1');",
+    "  const viewName = p.get('view') || '';",
+    '  const reportOverflow = () => {',
+    '    if (!viewName || typeof navigator.sendBeacon !== "function") return;',
+    '    const selectors = ["#root", "main", "[data-slot=\\"drawer-content\\"]", "[data-slot=\\"dialog-content\\"]", "[data-slot=\\"alert-dialog-content\\"]"];',
+    '    const overflows = [];',
+    '    for (const sel of selectors) {',
+    '      document.querySelectorAll(sel).forEach((el) => {',
+    '        if (el.clientWidth > 0 && el.scrollWidth > el.clientWidth + 1) {',
+    '          overflows.push({ selector: sel, scrollWidth: Math.round(el.scrollWidth), clientWidth: Math.round(el.clientWidth) });',
+    '        }',
+    '      });',
+    '    }',
+    '    navigator.sendBeacon("/__preview_metrics", new Blob([JSON.stringify({ view: viewName, overflows })], { type: "application/json" }));',
+    '  };',
+    '  window.addEventListener("load", () => {',
+    '    window.setTimeout(reportOverflow, 300);',
+    `    window.setTimeout(reportOverflow, ${probeDelayMs});`,
+    '  });',
     '})();',
     '</script>',
     '<style>',
     'html[data-preview-mobile="1"] body { margin: 0; background: var(--background); }',
     'html[data-preview-mobile="1"] #root { width: 390px; max-width: 390px; min-height: 100svh; margin: 0 auto; overflow-x: clip; }',
+    'html[data-preview-mobile="1"] [data-slot="drawer-popup"][data-swipe-axis="y"] { width: 390px !important; max-width: 390px !important; left: 0 !important; right: 0 !important; margin-inline: auto !important; }',
+    'html[data-preview-mobile="1"] [data-slot="drawer-popup"][data-swipe-axis="x"] { max-width: 390px !important; }',
+    'html[data-preview-mobile="1"] [data-slot="drawer-popup"][data-swipe-direction="left"] { left: max(0px, calc((100vw - 390px) / 2)) !important; }',
+    'html[data-preview-mobile="1"] [data-slot="drawer-popup"][data-swipe-direction="right"] { right: max(0px, calc((100vw - 390px) / 2)) !important; }',
+    'html[data-preview-mobile="1"] [data-slot="dialog-content"], html[data-preview-mobile="1"] [data-slot="alert-dialog-content"] { max-width: calc(390px - 2rem) !important; }',
     animStyle,
     '</style>',
     '</head>',
@@ -145,28 +177,35 @@ function runSelfTest() {
     '--views',
     'mobile-dark,desktop-light',
     '--no-animations',
+    '--fail-on-overflow',
   ]);
   assert.equal(parsed.entryFile, '/tmp/p.tsx');
   assert.equal(parsed.outDir, '/tmp/shots');
   assert.equal(parsed.budgetMs, 3500);
   assert.equal(parsed.disableAnimations, true);
+  assert.equal(parsed.failOnOverflow, true);
   assert.deepEqual(parsed.views, ['mobile-dark', 'desktop-light']);
 
   const macMobile = buildViewSpec('mobile-dark', 'darwin');
   assert.equal(macMobile.windowSize, '500,900');
-  assert.equal(macMobile.querySuffix, '?theme=dark&viewport=mobile');
+  assert.equal(macMobile.querySuffix, '?view=mobile-dark&theme=dark&viewport=mobile');
 
   const linuxMobile = buildViewSpec('mobile-light', 'linux');
   assert.equal(linuxMobile.windowSize, '390,844');
-  assert.equal(linuxMobile.querySuffix, '?viewport=mobile');
+  assert.equal(linuxMobile.querySuffix, '?view=mobile-light&viewport=mobile');
 
   const desktop = buildViewSpec('desktop-light', 'darwin');
   assert.equal(desktop.windowSize, '1280,900');
-  assert.equal(desktop.querySuffix, '');
+  assert.equal(desktop.querySuffix, '?view=desktop-light');
 
-  const html = buildPreviewHtml(true);
+  const html = buildPreviewHtml(true, 4000);
   assert.ok(html.includes('transition-duration: 0s !important'));
   assert.ok(html.includes('data-preview-mobile'));
+  assert.ok(html.includes('[data-slot="drawer-popup"][data-swipe-axis="y"]'));
+  assert.ok(html.includes('[data-slot="dialog-content"]'));
+  assert.ok(html.includes('[data-slot="alert-dialog-content"]'));
+  assert.ok(html.includes('/__preview_metrics'));
+  assert.ok(html.includes('3750'));
 }
 
 async function main() {
@@ -177,7 +216,9 @@ async function main() {
     return;
   }
   if (opts.showHelp || !opts.entryFile) {
-    console.log('用法: pnpm verify:ui <临时 preview.tsx> [--out <截图目录>] [--budget 2500] [--no-animations]');
+    console.log(
+      '用法: pnpm verify:ui <临时 preview.tsx> [--out <截图目录>] [--budget 2500] [--no-animations] [--fail-on-overflow]',
+    );
     process.exit(opts.showHelp ? 0 : 1);
   }
 
@@ -187,6 +228,8 @@ async function main() {
     process.exit(1);
   }
 
+  /** @type {Map<string, Array<{ selector: string, scrollWidth: number, clientWidth: number }>>} */
+  const overflowReports = new Map();
   const virtualId = path.resolve(process.cwd(), 'src/__temp_preview__.tsx');
   const { createServer } = await import(
     pathToFileURL(path.resolve(process.cwd(), 'node_modules/vite/dist/node/index.js')).href
@@ -207,8 +250,31 @@ async function main() {
           if (id === virtualId) return fs.readFileSync(targetPath, 'utf8');
         },
         configureServer(srv) {
+          srv.middlewares.use('/__preview_metrics', (req, res) => {
+            if (req.method !== 'POST') {
+              res.statusCode = 405;
+              res.end();
+              return;
+            }
+            let body = '';
+            req.on('data', (chunk) => {
+              if (body.length < 32768) body += String(chunk);
+            });
+            req.on('end', () => {
+              try {
+                const payload = JSON.parse(body);
+                if (typeof payload?.view === 'string' && Array.isArray(payload?.overflows)) {
+                  overflowReports.set(payload.view, payload.overflows);
+                }
+              } catch {
+                // 忽略格式异常的临时探测上报
+              }
+              res.statusCode = 204;
+              res.end();
+            });
+          });
           srv.middlewares.use('/__preview', async (req, res) => {
-            const rawHtml = buildPreviewHtml(opts.disableAnimations);
+            const rawHtml = buildPreviewHtml(opts.disableAnimations, opts.budgetMs);
             const html = await srv.transformIndexHtml(req.originalUrl || '/__preview', rawHtml);
             res.statusCode = 200;
             res.setHeader('Content-Type', 'text/html; charset=utf-8');
@@ -258,6 +324,14 @@ async function main() {
         url,
       ]);
       console.log(`SHOT ${spec.name} -> ${outPath}`);
+      const overflows = overflowReports.get(spec.name) ?? [];
+      if (overflows.length > 0) {
+        const summary = overflows.map((o) => `${o.selector} (${o.scrollWidth}>${o.clientWidth})`).join(', ');
+        console.error(`WARN ${spec.name} horizontal overflow: ${summary}`);
+        if (opts.failOnOverflow) {
+          process.exitCode = 1;
+        }
+      }
     }
   } finally {
     await server.close();
