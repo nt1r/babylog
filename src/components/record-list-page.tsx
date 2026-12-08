@@ -118,6 +118,12 @@ const TIMELINE_DOT_CLASS: Record<RecordCategory | 'warning' | 'destructive', str
   destructive: 'bg-destructive',
 };
 
+/**
+ * 计算按日期分组头触发「记一笔」时的上下文时间锚点：
+ * - 「今天」返回 undefined 以复用普通新建态（当前时刻且时间行默认收起）；
+ * - 历史日期依赖列表倒序契约取该组最新一条（groupItems[0]），其中睡眠取 started_at 以配对 draft.ts 的 start 锚定模式（确保落回该日），
+ *   其余三类取 recorded_at；若分组为空或时间戳异常则兜底当天 12:00。
+ */
 function resolveDayGroupAnchor<C extends RecordCategory>(
   category: C,
   dateKey: string,

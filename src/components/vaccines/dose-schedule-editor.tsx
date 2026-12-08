@@ -9,8 +9,8 @@ import {
   MAX_AGE_MONTHS,
   MAX_EDITABLE_DOSES,
   nextDoseRowKey,
+  resolveAgeMonthsDueDate,
 } from '@/components/vaccines/vaccine-codec';
-import { addCalendarMonthsClamped } from '@/lib/time';
 
 interface DoseScheduleEditorProps {
   readonly rows: readonly EditableDoseRow[];
@@ -18,15 +18,6 @@ interface DoseScheduleEditorProps {
   readonly disabled?: boolean;
   readonly onChange: (nextRows: EditableDoseRow[]) => void;
   readonly onResetDefaults?: () => void;
-}
-
-function resolveRowDefaultMonth(birthDate: string | undefined, ageMonthsText: string): string | undefined {
-  if (!birthDate) return undefined;
-  const trimmed = ageMonthsText.trim();
-  if (!/^\d+$/.test(trimmed)) return undefined;
-  const ageMonths = Number.parseInt(trimmed, 10);
-  if (ageMonths < 0 || ageMonths > MAX_AGE_MONTHS) return undefined;
-  return addCalendarMonthsClamped(birthDate, ageMonths);
 }
 
 /**
@@ -123,7 +114,7 @@ export function DoseScheduleEditor({ rows, birthDate, disabled, onChange, onRese
                 size="sm"
                 clearable
                 placeholder="默认推算"
-                defaultMonth={resolveRowDefaultMonth(birthDate, row.ageMonths)}
+                defaultMonth={resolveAgeMonthsDueDate(birthDate, row.ageMonths)}
                 ariaLabel={`第 ${index + 1} 剂预计日期（可选）`}
                 drawerTitle={`第 ${index + 1} 剂预计日期`}
                 disabled={disabled}

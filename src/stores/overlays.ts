@@ -170,7 +170,7 @@ export const useOverlayStore = create<OverlayStoreState>((set) => ({
     }),
 
   // 仅当目标浮层仍是当前活跃槽位且未加锁时关闭，防止原子切换后的退场回调误关新浮层；
-  // 保留 quickRecordIntent / growthRecordIntent / exportPreset 以避免抽屉滑出动画期间闪烁。
+  // 保留 quickRecordIntent / growthRecordIntent / batchInitialDateTime / exportPreset 以避免抽屉滑出动画期间闪烁。
   close: (id) =>
     set((state) => {
       if (state.active === null || state.locked) return state;

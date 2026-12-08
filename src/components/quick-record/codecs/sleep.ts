@@ -64,9 +64,17 @@ export function createAnchoredSleepForm(
   if (anchorMode === 'start') {
     const rawEnd = addMinutes(safeAnchor, defaultMin);
     const clampedEnd = rawEnd.getTime() > now.getTime() ? now : rawEnd;
-    if (clampedEnd.getTime() > safeAnchor.getTime()) {
-      const startParts = splitLocalDateTime(safeAnchor);
-      const endParts = splitLocalDateTime(clampedEnd);
+    const startParts = splitLocalDateTime(safeAnchor);
+    const endParts = splitLocalDateTime(clampedEnd);
+    // 表单精度为分钟，须按分钟级时长校验，避免同分钟秒差产出 0 分钟区间。
+    if (
+      computeSleepDurationMin({
+        startDate: startParts.date,
+        startTime: startParts.time,
+        endDate: endParts.date,
+        endTime: endParts.time,
+      }) >= SLEEP_BOUNDS.minMin
+    ) {
       return {
         subtype,
         startDate: startParts.date,
@@ -136,8 +144,28 @@ export function applySleepDateChange(
 
   if (field === 'startDate') {
     const rawEnd = formatLocalDateKey(addDays(parsedNext, dayOffset));
-    const endDate = maxDate && rawEnd > maxDate ? maxDate : rawEnd;
-    return { startDate: nextDate, endDate };
+    if (maxDate && rawEnd > maxDate) {
+      const clampedEnd = maxDate;
+      const clampedDur = computeSleepDurationMin({
+        startDate: nextDate,
+        startTime: state.startTime,
+        endDate: clampedEnd,
+        endTime: state.endTime,
+      });
+      if (clampedDur >= SLEEP_BOUNDS.minMin && clampedDur <= SLEEP_BOUNDS.maxMin) {
+        return { startDate: nextDate, endDate: clampedEnd };
+      }
+      // 跨夜区间因醒来日钳位至今天而塌缩为非法时长时，同步回退入睡日以保持原跨日偏移。
+      const parsedMax = parseLocalDateKey(clampedEnd);
+      if (parsedMax && dayOffset > 0) {
+        return {
+          startDate: formatLocalDateKey(addDays(parsedMax, -dayOffset)),
+          endDate: clampedEnd,
+        };
+      }
+      return { startDate: nextDate, endDate: clampedEnd };
+    }
+    return { startDate: nextDate, endDate: rawEnd };
   }
 
   const startDate = formatLocalDateKey(addDays(parsedNext, -dayOffset));

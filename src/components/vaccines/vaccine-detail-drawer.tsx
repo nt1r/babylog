@@ -21,10 +21,11 @@ import {
   createEmptyDoseDetailDraft,
   type DoseDetailDraft,
   MAX_AGE_MONTHS,
+  resolveAgeMonthsDueDate,
   validateAndBuildDoseUpdate,
 } from '@/components/vaccines/vaccine-codec';
 import { VaccineKnowledgeSection } from '@/components/vaccines/vaccine-knowledge-section';
-import { addCalendarMonthsClamped, formatShortCnDate } from '@/lib/time';
+import { formatShortCnDate } from '@/lib/time';
 import {
   formatDoseOrderLabel,
   getAlertBadgeMeta,
@@ -161,14 +162,9 @@ export function VaccineDetailDrawer({
   const active = renderedDose;
   const badgeMeta = active ? getAlertBadgeMeta(active.alert_state) : null;
   const isOptionalTemplate = Boolean(active?.template_code && active.category === 'optional');
-  const trimmedAgeMonths = draft.ageMonths.trim();
-  const parsedDraftAgeMonths = /^\d+$/.test(trimmedAgeMonths) ? Number.parseInt(trimmedAgeMonths, 10) : Number.NaN;
   const liveDefaultDueDate = active
-    ? active.deletable &&
-      Number.isInteger(parsedDraftAgeMonths) &&
-      parsedDraftAgeMonths >= 0 &&
-      parsedDraftAgeMonths <= MAX_AGE_MONTHS
-      ? (addCalendarMonthsClamped(birthDate, parsedDraftAgeMonths) ?? active.default_due_date)
+    ? active.deletable
+      ? (resolveAgeMonthsDueDate(birthDate, draft.ageMonths) ?? active.default_due_date)
       : active.default_due_date
     : '';
   const suggestedManufacturers = active ? getSuggestedManufacturers(active, allDoses) : [];
@@ -296,7 +292,6 @@ export function VaccineDetailDrawer({
                       <DatePicker
                         id="vac-planned-date"
                         value={draft.plannedDate || liveDefaultDueDate}
-                        defaultMonth={liveDefaultDueDate || undefined}
                         ariaLabel="预计日期"
                         drawerTitle="预计接种日期"
                         onChange={(plannedDate) => patchDraft({ plannedDate })}

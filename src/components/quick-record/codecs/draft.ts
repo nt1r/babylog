@@ -44,12 +44,46 @@ export interface QuickRecordDraft {
   readonly defaultsAppliedAt: number | null;
 }
 
-function resolveAnchorDate(anchor: ContextualDateTimeAnchor | undefined, fallback: Date): Date {
-  if (!anchor) return fallback;
+function resolveCreateAnchor(
+  anchor: ContextualDateTimeAnchor | undefined,
+  now: Date,
+): {
+  readonly date: Date;
+  readonly parts: { readonly date: string; readonly time: string };
+  readonly anchored: boolean;
+} {
+  if (!anchor) {
+    return { date: now, parts: splitLocalDateTime(now), anchored: false };
+  }
   const iso = combineLocalDateTimeToISO(anchor.dateStr, anchor.timeStr);
-  if (!iso) return fallback;
+  if (!iso) {
+    return { date: now, parts: splitLocalDateTime(now), anchored: false };
+  }
   const parsed = new Date(iso);
-  return Number.isNaN(parsed.getTime()) ? fallback : parsed;
+  if (Number.isNaN(parsed.getTime())) {
+    return { date: now, parts: splitLocalDateTime(now), anchored: false };
+  }
+  const clamped = parsed.getTime() > now.getTime() ? now : parsed;
+  return { date: clamped, parts: splitLocalDateTime(clamped), anchored: true };
+}
+
+function buildCreateModeSleepForm(
+  intent: Extract<QuickRecordIntent, { readonly mode: 'create' }>,
+  defaults: SmartDefaults | undefined,
+  now: Date,
+): { readonly sleep: SleepFormState; readonly dateParts: { readonly date: string; readonly time: string } } {
+  const resolved = resolveCreateAnchor(intent.initialAnchor, now);
+  const sleepAnchorMode = intent.category === 'sleep' && resolved.anchored ? 'start' : 'end';
+  return {
+    sleep: createAnchoredSleepForm(
+      resolved.date,
+      intent.category === 'sleep' ? intent.initialSubtype : undefined,
+      defaults,
+      sleepAnchorMode,
+      now,
+    ),
+    dateParts: resolved.parts,
+  };
 }
 
 function parseIsoOrFallback(isoStr: string, fallback: Date): Date {
@@ -67,7 +101,6 @@ export function createQuickRecordDraft(
   now: Date,
   defaultsAppliedAt: number | null = defaults ? 1 : null,
 ): QuickRecordDraft {
-  const nowParts = splitLocalDateTime(now);
   const initialSubtype = intent.mode === 'create' ? intent.initialSubtype : undefined;
 
   const baseFeeding = createDefaultFeedingForm(
@@ -83,18 +116,7 @@ export function createQuickRecordDraft(
   );
 
   if (intent.mode === 'create') {
-    const anchorDate = resolveAnchorDate(intent.initialAnchor, now);
-    const dateParts = intent.initialAnchor
-      ? { date: intent.initialAnchor.dateStr, time: intent.initialAnchor.timeStr }
-      : nowParts;
-    const sleepAnchorMode = intent.category === 'sleep' && intent.initialAnchor ? 'start' : 'end';
-    const baseSleep = createAnchoredSleepForm(
-      anchorDate,
-      intent.category === 'sleep' ? initialSubtype : undefined,
-      defaults,
-      sleepAnchorMode,
-      now,
-    );
+    const { sleep: baseSleep, dateParts } = buildCreateModeSleepForm(intent, defaults, now);
     return {
       category: intent.category,
       dateStr: dateParts.date,
@@ -197,19 +219,12 @@ export function applySmartDefaultsToDraft(
   if (intent.mode !== 'create' || draft.userTouched || draft.defaultsAppliedAt === defaultsUpdatedAt) {
     return draft;
   }
-  const anchorDate = resolveAnchorDate(intent.initialAnchor, now);
-  const sleepAnchorMode = intent.category === 'sleep' && intent.initialAnchor ? 'start' : 'end';
+  const { sleep } = buildCreateModeSleepForm(intent, defaults, now);
   return {
     ...draft,
     defaultsAppliedAt: defaultsUpdatedAt,
     feeding: createDefaultFeedingForm(intent.category === 'feeding' ? intent.initialSubtype : undefined, defaults),
-    sleep: createAnchoredSleepForm(
-      anchorDate,
-      intent.category === 'sleep' ? intent.initialSubtype : undefined,
-      defaults,
-      sleepAnchorMode,
-      now,
-    ),
+    sleep,
     health: createDefaultHealthForm(intent.category === 'health' ? intent.initialSubtype : undefined, defaults),
   };
 }
