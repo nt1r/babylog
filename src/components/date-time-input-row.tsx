@@ -6,6 +6,7 @@ import { cn } from '@/lib/utils';
 interface DateTimeInputRowProps {
   readonly dateValue: string;
   readonly timeValue: string;
+  readonly timeDefaultScrollTime?: string;
   readonly minDate?: string;
   readonly maxDate?: string;
   readonly dateId?: string;
@@ -30,6 +31,7 @@ interface DateTimeInputRowProps {
 export function DateTimeInputRow({
   dateValue,
   timeValue,
+  timeDefaultScrollTime,
   minDate,
   maxDate,
   dateId,
@@ -64,6 +66,7 @@ export function DateTimeInputRow({
     <TimePicker
       id={timeId}
       value={timeValue}
+      defaultScrollTime={timeDefaultScrollTime}
       placeholder={timePlaceholder}
       clearable={timeClearable}
       disabled={disabled}

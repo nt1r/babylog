@@ -1,5 +1,5 @@
 import { format } from 'date-fns';
-import { AlertCircle, ClipboardList, Sparkles } from 'lucide-react';
+import { AlertCircle, AlertTriangle, ClipboardList, Sparkles } from 'lucide-react';
 import { type FormEvent, useEffect, useRef, useState } from 'react';
 import { EntityDrawer } from '@/components/entity-drawer';
 import { CareFields } from '@/components/quick-record/care-fields';
@@ -8,6 +8,7 @@ import {
   applySmartDefaultsToDraft,
   buildQuickRecordSubmission,
   createQuickRecordDraft,
+  isDuplicateMatchingSourceTime,
   type QuickRecordDraft,
 } from '@/components/quick-record/codecs/draft';
 import { resolveHealthPresets } from '@/components/quick-record/codecs/health';
@@ -79,6 +80,13 @@ export function QuickRecordDrawer() {
   }
 
   const isEdit = intent.mode === 'edit';
+  const isAnchored =
+    isEdit || intent.mode === 'duplicate' || (intent.mode === 'create' && Boolean(intent.initialAnchor));
+  const duplicateMatchesSourceTime = isDuplicateMatchingSourceTime(draft, intent);
+  const timeResetKey =
+    intent.mode === 'create'
+      ? `${open ? '1' : '0'}-create-${intent.category}-${intent.initialAnchor ? `${intent.initialAnchor.dateStr}T${intent.initialAnchor.timeStr}` : 'now'}`
+      : `${open ? '1' : '0'}-${intent.mode}-${intent.target.category}-${intent.target.record.id}`;
   const activeCategory = RECORD_CATEGORY_META[draft.category];
   const todayMaxDate = format(new Date(), 'yyyy-MM-dd');
   const sleepDurationMin = computeSleepDurationMin(draft.sleep);
@@ -170,7 +178,13 @@ export function QuickRecordDrawer() {
               size="sm"
               disabled={saveMutation.isPending}
               className="h-7 shrink-0 gap-1 px-2 text-xs font-medium text-primary hover:bg-accent/70 hover:text-primary"
-              onClick={() => openBatchRecord()}
+              onClick={() =>
+                openBatchRecord(
+                  draft.category === 'sleep'
+                    ? { dateStr: draft.sleep.endDate, timeStr: draft.sleep.endTime }
+                    : { dateStr: draft.dateStr, timeStr: draft.timeStr },
+                )
+              }
             >
               <ClipboardList className="size-3.5" strokeWidth={1.8} />
               <span>批量补录</span>
@@ -255,10 +269,19 @@ export function QuickRecordDrawer() {
             dateStr={draft.dateStr}
             timeStr={draft.timeStr}
             maxDate={todayMaxDate}
-            defaultExpanded={isEdit}
-            resetKey={`${open ? '1' : '0'}-${intent.mode}-${intent.mode === 'edit' ? intent.target.record.id : draft.category}`}
+            anchored={isAnchored}
+            defaultExpanded={isAnchored}
+            resetKey={timeResetKey}
+            disabled={saveMutation.isPending}
             onChange={(dateStr, timeStr) => updateDraft((prev) => ({ ...prev, dateStr, timeStr }))}
           />
+        ) : null}
+
+        {duplicateMatchesSourceTime ? (
+          <Alert variant="warning" size="compact">
+            <AlertTriangle className="size-4 shrink-0" aria-hidden="true" />
+            <span>与原记录时间相同，如非同一时刻补充请先调整时间。</span>
+          </Alert>
         ) : null}
 
         <Field>
