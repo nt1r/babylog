@@ -820,6 +820,8 @@ type feedingGuardCheck struct {
 	extraCandidates    []pointCandidate
 	milkHistoryCache   *[]int
 	breastHistoryCache *[]int
+	// 批内同时间点喂养窗口缓存（仅以 RecordedAt 为键，依赖同批校验内 babyID 与 excludeID 恒定）。
+	windowCache map[string][]FeedingRecord
 }
 
 // checkFeedingGuardTx 在写事务内评估单条喂养记录的近时重复与数值离群告警。
@@ -833,9 +835,16 @@ func checkFeedingGuardTx(tx *gorm.DB, req feedingGuardCheck) ([]EntryGuardWarnin
 		if err != nil {
 			return nil, err
 		}
-		existing, err := queryFeedingWindowTx(tx, req.babyID, req.excludeID, ts)
-		if err != nil {
-			return nil, err
+		existing, ok := req.windowCache[clean.RecordedAt]
+		if !ok {
+			queried, queryErr := queryFeedingWindowTx(tx, req.babyID, req.excludeID, ts)
+			if queryErr != nil {
+				return nil, queryErr
+			}
+			existing = queried
+			if req.windowCache != nil {
+				req.windowCache[clean.RecordedAt] = queried
+			}
 		}
 		candidates := make([]pointCandidate, 0, len(existing)+len(req.extraCandidates))
 		for _, rec := range existing {
@@ -1048,6 +1057,8 @@ func checkBatchGuardTx(tx *gorm.DB, babyID int64, clean BatchCreateInput) ([]Ent
 		milkHistory   []int
 		breastHistory []int
 	)
+	// 批量补录单时间点通常共享同一 recorded_at（如亲喂 + 瓶喂母乳 + 配方奶），按时间戳缓存窗口查询减少重复读库。
+	feedingWindowCache := make(map[string][]FeedingRecord, len(clean.Feedings))
 
 	feedingTimes := make([]time.Time, len(clean.Feedings))
 	for i, item := range clean.Feedings {
@@ -1080,6 +1091,7 @@ func checkBatchGuardTx(tx *gorm.DB, babyID int64, clean BatchCreateInput) ([]Ent
 			extraCandidates:    intraCandidates,
 			milkHistoryCache:   &milkHistory,
 			breastHistoryCache: &breastHistory,
+			windowCache:        feedingWindowCache,
 		})
 		if err != nil {
 			return nil, err

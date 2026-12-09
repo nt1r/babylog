@@ -199,8 +199,13 @@ export function resolveSessionSuggestedBreastSide(
   return lastSessionSide === 'left' ? 'right' : 'left';
 }
 
-/** 根据草稿生成底部实时预览摘要，直观展示本次提交将落库的记录条数与明细。 */
-export function buildBatchPreview(draft: BatchRecordDraft): { count: number; parts: string[] } {
+type BatchPreviewFields = Pick<
+  BatchRecordDraft,
+  'directBreastSide' | 'directBreastMinText' | 'bottleBreastMLText' | 'formulaMLText' | 'hasPee' | 'hasPoop'
+>;
+
+/** 根据草稿中影响记录条数的 6 个核心字段生成底部实时预览摘要，直观展示本次提交将落库的记录条数与明细。 */
+export function buildBatchPreview(draft: BatchPreviewFields): { count: number; parts: string[] } {
   const parts: string[] = [];
 
   if (draft.directBreastSide) {

@@ -1,12 +1,15 @@
 #!/usr/bin/env node
 /**
  * 轻量免登录 UI 预览与无头截屏运行器（面向存放于 $TMPDIR 的临时预览入口）：
- * 通过 Vite 虚拟模块将外部 preview.tsx 锚定至工作区根目录，直接复用 @/ 别名与 Tailwind v4；
- * 指定 --out <目录> 时自动探测本机 Chrome/Chromium 并批量输出移动/桌面亮暗态截屏，结束自动关闭 Vite 服务。
+ * 通过 Vite 虚拟模块将外部 preview.tsx 锚定至工作区根目录，直接复用 @/ 别名（含同目录临时辅助模块）与 Tailwind v4；
+ * 指定 --out <目录> 时自动探测本机 Chrome/Chromium 并批量输出移动/桌面亮暗态截屏；
+ * 指定 --dump-dom 时输出无头渲染后的 DOM 供交互与过渡属性断言；
+ * 任一视口发生 Vite 转换错误或页面运行时异常时自动上报并返回非零退出码，结束自动关闭 Vite 服务。
  *
  * 用法：
  *   pnpm verify:ui "$TMP_DIR/preview.tsx" --out "$TMP_DIR"
  *   pnpm verify:ui "$TMP_DIR/preview.tsx" --out "$TMP_DIR" --budget 3500 --no-animations
+ *   pnpm verify:ui "$TMP_DIR/preview.tsx" --dump-dom --views mobile-light --budget 3000
  *   pnpm verify:ui "$TMP_DIR/preview.tsx"   # 仅启动临时服务并打印 PREVIEW_URL（Ctrl-C 退出）
  */
 import assert from 'node:assert/strict';
@@ -31,7 +34,9 @@ export function parseCliArgs(argv) {
   let budgetMs = 2500;
   let disableAnimations = false;
   let failOnOverflow = false;
+  let dumpDom = false;
   let views = [...DEFAULT_VIEWS];
+  let hasExplicitViews = false;
   let selfTest = false;
   let showHelp = false;
 
@@ -53,17 +58,48 @@ export function parseCliArgs(argv) {
         .split(',')
         .map((s) => s.trim())
         .filter(Boolean);
-      if (list.length > 0) views = list;
+      if (list.length > 0) {
+        views = list;
+        hasExplicitViews = true;
+      }
     } else if (arg === '--no-animations') {
       disableAnimations = true;
     } else if (arg === '--fail-on-overflow') {
       failOnOverflow = true;
+    } else if (arg === '--dump-dom') {
+      dumpDom = true;
     } else if (!arg.startsWith('-') && !entryFile) {
       entryFile = arg;
     }
   }
 
-  return { entryFile, outDir, budgetMs, disableAnimations, failOnOverflow, views, selfTest, showHelp };
+  // --dump-dom 未显式指定 --views 时默认仅输出单视口 mobile-light，确保 stdout 为单份合法 HTML 文档。
+  if (dumpDom && !hasExplicitViews) {
+    views = ['mobile-light'];
+  }
+
+  return { entryFile, outDir, budgetMs, disableAnimations, failOnOverflow, dumpDom, views, selfTest, showHelp };
+}
+
+/**
+ * 判断模块导入者是否位于临时预览入口所在目录，使同目录辅助文件也可解析工作区 `@/` 别名。
+ * @param {string | undefined} importer
+ * @param {string} entryDir
+ */
+export function isTempHelperImporter(importer, entryDir) {
+  if (!importer || !entryDir) return false;
+  const cleanImporter = importer.split('?')[0];
+  const normalize = (p) => {
+    try {
+      return fs.realpathSync(p);
+    } catch {
+      return path.resolve(p);
+    }
+  };
+  const resolvedImporter = normalize(cleanImporter);
+  const resolvedDir = normalize(entryDir);
+  const rel = path.relative(resolvedDir, resolvedImporter);
+  return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
 }
 
 /**
@@ -92,7 +128,7 @@ export function buildViewSpec(viewName, platform = process.platform) {
 /**
  * 构造预览页最小 HTML 骨架：
  * - 在 React 挂载前同步写入暗色类名与 390px 窄屏容器约束（覆盖 #root 及挂载于 body 下的 Base UI Drawer/Dialog Portal）；
- * - 通过不受 window.fetch Mock 影响的 navigator.sendBeacon 回报横向溢出（scrollWidth > clientWidth）检测结果。
+ * - 通过不受 window.fetch Mock 影响的 navigator.sendBeacon 回报横向溢出（scrollWidth > clientWidth）与页面运行时异常。
  */
 export function buildPreviewHtml(disableAnimations, budgetMs = 2500) {
   const animStyle = disableAnimations
@@ -111,8 +147,27 @@ export function buildPreviewHtml(disableAnimations, budgetMs = 2500) {
     "  if (p.get('theme') === 'dark') document.documentElement.classList.add('dark');",
     "  if (p.get('viewport') === 'mobile') document.documentElement.setAttribute('data-preview-mobile', '1');",
     "  const viewName = p.get('view') || '';",
-    '  const reportOverflow = () => {',
+    '  const pageErrors = [];',
+    '  let latestOverflows = [];',
+    '  const sendMetrics = () => {',
     '    if (!viewName || typeof navigator.sendBeacon !== "function") return;',
+    '    navigator.sendBeacon("/__preview_metrics", new Blob([JSON.stringify({ view: viewName, overflows: latestOverflows, errors: pageErrors })], { type: "application/json" }));',
+    '  };',
+    '  const recordError = (msg) => {',
+    '    const text = String(msg || "Unknown error").trim().slice(0, 300);',
+    '    if (text && pageErrors.length < 20 && !pageErrors.includes(text)) {',
+    '      pageErrors.push(text);',
+    '      sendMetrics();',
+    '    }',
+    '  };',
+    '  window.addEventListener("error", (ev) => {',
+    '    recordError(ev.message || (ev.error && ev.error.message) || "Uncaught error");',
+    '  });',
+    '  window.addEventListener("unhandledrejection", (ev) => {',
+    '    const reason = ev.reason;',
+    '    recordError(reason instanceof Error ? reason.message : String(reason || "Unhandled promise rejection"));',
+    '  });',
+    '  const reportOverflow = () => {',
     '    const selectors = ["#root", "main", "[data-slot=\\"drawer-content\\"]", "[data-slot=\\"dialog-content\\"]", "[data-slot=\\"alert-dialog-content\\"]"];',
     '    const overflows = [];',
     '    for (const sel of selectors) {',
@@ -122,7 +177,8 @@ export function buildPreviewHtml(disableAnimations, budgetMs = 2500) {
     '        }',
     '      });',
     '    }',
-    '    navigator.sendBeacon("/__preview_metrics", new Blob([JSON.stringify({ view: viewName, overflows })], { type: "application/json" }));',
+    '    latestOverflows = overflows;',
+    '    sendMetrics();',
     '  };',
     '  window.addEventListener("load", () => {',
     '    window.setTimeout(reportOverflow, 300);',
@@ -166,7 +222,7 @@ function findChromeBinary() {
   return '';
 }
 
-/** 纯内存解析器自检（零磁盘 IO），防止参数与视口规格回归。 */
+/** 纯内存解析器自检（零磁盘 IO），防止参数、同目录别名判定与视口规格回归。 */
 function runSelfTest() {
   const parsed = parseCliArgs([
     '/tmp/p.tsx',
@@ -184,7 +240,16 @@ function runSelfTest() {
   assert.equal(parsed.budgetMs, 3500);
   assert.equal(parsed.disableAnimations, true);
   assert.equal(parsed.failOnOverflow, true);
+  assert.equal(parsed.dumpDom, false);
   assert.deepEqual(parsed.views, ['mobile-dark', 'desktop-light']);
+
+  const dumpParsed = parseCliArgs(['/tmp/p.tsx', '--dump-dom', '--budget', '3000']);
+  assert.equal(dumpParsed.dumpDom, true);
+  assert.deepEqual(dumpParsed.views, ['mobile-light']);
+
+  assert.equal(isTempHelperImporter('/tmp/demo/mock.ts', '/tmp/demo'), true);
+  assert.equal(isTempHelperImporter('/tmp/demo/sub/mock.ts?t=123', '/tmp/demo'), true);
+  assert.equal(isTempHelperImporter('/tmp/other/mock.ts', '/tmp/demo'), false);
 
   const macMobile = buildViewSpec('mobile-dark', 'darwin');
   assert.equal(macMobile.windowSize, '500,900');
@@ -205,6 +270,7 @@ function runSelfTest() {
   assert.ok(html.includes('[data-slot="dialog-content"]'));
   assert.ok(html.includes('[data-slot="alert-dialog-content"]'));
   assert.ok(html.includes('/__preview_metrics'));
+  assert.ok(html.includes('unhandledrejection'));
   assert.ok(html.includes('3750'));
 }
 
@@ -217,7 +283,7 @@ async function main() {
   }
   if (opts.showHelp || !opts.entryFile) {
     console.log(
-      '用法: pnpm verify:ui <临时 preview.tsx> [--out <截图目录>] [--budget 2500] [--no-animations] [--fail-on-overflow]',
+      '用法: pnpm verify:ui <临时 preview.tsx> [--out <截图目录>] [--dump-dom] [--views ...] [--budget 2500] [--no-animations] [--fail-on-overflow]',
     );
     process.exit(opts.showHelp ? 0 : 1);
   }
@@ -227,24 +293,53 @@ async function main() {
     console.error(`找不到临时预览入口: ${targetPath}`);
     process.exit(1);
   }
+  const entryDir = fs.realpathSync(path.dirname(targetPath));
+  const srcDir = path.resolve(process.cwd(), 'src');
 
   /** @type {Map<string, Array<{ selector: string, scrollWidth: number, clientWidth: number }>>} */
   const overflowReports = new Map();
-  const virtualId = path.resolve(process.cwd(), 'src/__temp_preview__.tsx');
-  const { createServer } = await import(
+  /** @type {Map<string, string[]>} */
+  const runtimeErrors = new Map();
+  /** @type {string[]} */
+  let activeViteErrors = [];
+  const virtualId = path.resolve(srcDir, '__temp_preview__.tsx');
+  const { createLogger, createServer } = await import(
     pathToFileURL(path.resolve(process.cwd(), 'node_modules/vite/dist/node/index.js')).href
   );
+
+  const baseLogger = createLogger('error');
+  const customLogger = {
+    ...baseLogger,
+    error(msg, options) {
+      const clean = String(msg).trim().split('\n')[0]?.slice(0, 300);
+      if (clean && !activeViteErrors.includes(clean)) {
+        activeViteErrors.push(clean);
+      }
+      baseLogger.error(msg, options);
+    },
+  };
 
   const server = await createServer({
     root: process.cwd(),
     server: { host: '127.0.0.1', port: 0, strictPort: false },
-    logLevel: 'error',
+    customLogger,
     plugins: [
       {
         name: 'babylog:temp-ui-preview',
         enforce: 'pre',
-        resolveId(id) {
+        async resolveId(id, importer, resolveOpts) {
           if (id === VIRTUAL_URL || id === virtualId) return virtualId;
+          // 临时入口的相对导入（如 ./mock-fetch.ts）优先解析到临时目录，未命中再回退工作区 src/。
+          if (importer === virtualId && (id.startsWith('./') || id.startsWith('../'))) {
+            const candidate = path.resolve(entryDir, id);
+            const resolved = await this.resolve(candidate, targetPath, { ...resolveOpts, skipSelf: true });
+            if (resolved) return resolved;
+          }
+          // 临时预览入口同目录下的辅助文件位于仓库外，tsconfigPaths 不会覆盖它，此处显式映射 @/ 到工作区 src/。
+          if (id.startsWith('@/') && isTempHelperImporter(importer, entryDir)) {
+            const target = path.resolve(srcDir, id.slice(2));
+            return this.resolve(target, virtualId, { ...resolveOpts, skipSelf: true });
+          }
         },
         load(id) {
           if (id === virtualId) return fs.readFileSync(targetPath, 'utf8');
@@ -263,8 +358,15 @@ async function main() {
             req.on('end', () => {
               try {
                 const payload = JSON.parse(body);
-                if (typeof payload?.view === 'string' && Array.isArray(payload?.overflows)) {
-                  overflowReports.set(payload.view, payload.overflows);
+                if (typeof payload?.view === 'string') {
+                  if (Array.isArray(payload?.overflows)) {
+                    overflowReports.set(payload.view, payload.overflows);
+                  }
+                  if (Array.isArray(payload?.errors) && payload.errors.length > 0) {
+                    const prev = runtimeErrors.get(payload.view) ?? [];
+                    const merged = Array.from(new Set([...prev, ...payload.errors.map(String)]));
+                    runtimeErrors.set(payload.view, merged);
+                  }
                 }
               } catch {
                 // 忽略格式异常的临时探测上报
@@ -290,7 +392,7 @@ async function main() {
   const port = typeof address === 'object' && address ? address.port : 0;
   const baseUrl = `http://127.0.0.1:${port}/__preview`;
 
-  if (!opts.outDir) {
+  if (!opts.outDir && !opts.dumpDom) {
     console.log(`PREVIEW_URL=${baseUrl}`);
     const shutdown = () => {
       void server.close().finally(() => process.exit(0));
@@ -303,27 +405,44 @@ async function main() {
   try {
     const chromeBin = findChromeBinary();
     if (!chromeBin) {
-      console.error('未检测到本机 Chrome/Chromium（可通过 CHROME_BIN 指定路径），无法生成无头截图');
+      console.error('未检测到本机 Chrome/Chromium（可通过 CHROME_BIN 指定路径），无法执行无头预览');
       process.exitCode = 1;
       return;
     }
 
-    const outDir = path.resolve(opts.outDir);
-    fs.mkdirSync(outDir, { recursive: true });
+    const outDir = opts.outDir ? path.resolve(opts.outDir) : '';
+    if (outDir) {
+      fs.mkdirSync(outDir, { recursive: true });
+    }
 
     for (const viewName of opts.views) {
+      activeViteErrors = [];
       const spec = buildViewSpec(viewName);
-      const outPath = path.join(outDir, spec.fileName);
       const url = `${baseUrl}${spec.querySuffix}`;
-      await execFileAsync(chromeBin, [
+      const chromeArgs = [
         '--headless=new',
         '--disable-gpu',
         `--virtual-time-budget=${opts.budgetMs}`,
         `--window-size=${spec.windowSize}`,
-        `--screenshot=${outPath}`,
-        url,
-      ]);
-      console.log(`SHOT ${spec.name} -> ${outPath}`);
+      ];
+
+      if (opts.dumpDom) {
+        chromeArgs.push('--dump-dom', url);
+        const { stdout } = await execFileAsync(chromeBin, chromeArgs, { maxBuffer: 16 * 1024 * 1024 });
+        process.stdout.write(stdout);
+      } else {
+        const outPath = path.join(outDir, spec.fileName);
+        chromeArgs.push(`--screenshot=${outPath}`, url);
+        await execFileAsync(chromeBin, chromeArgs);
+        console.log(`SHOT ${spec.name} -> ${outPath}`);
+      }
+
+      const viewErrors = [...activeViteErrors, ...(runtimeErrors.get(spec.name) ?? [])];
+      if (viewErrors.length > 0) {
+        console.error(`ERROR ${spec.name} runtime/build errors:\n  ${viewErrors.join('\n  ')}`);
+        process.exitCode = 1;
+      }
+
       const overflows = overflowReports.get(spec.name) ?? [];
       if (overflows.length > 0) {
         const summary = overflows.map((o) => `${o.selector} (${o.scrollWidth}>${o.clientWidth})`).join(', ');

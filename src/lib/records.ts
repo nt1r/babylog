@@ -1,4 +1,5 @@
-import { type InfiniteData, useInfiniteQuery } from '@tanstack/react-query';
+import { type InfiniteData, useInfiniteQuery, useQueryClient } from '@tanstack/react-query';
+import { useCallback } from 'react';
 import { useActiveBabyId } from '@/lib/baby';
 import { babyApiRequest, invalidateBabyDomain, useBabyMutation, useBabyQuery } from '@/lib/baby-api';
 import type { RecordCategory } from '@/lib/categories';
@@ -407,52 +408,74 @@ export function useDeleteRecordMutation() {
   });
 }
 
-/** 单事务批量创建喂养与护理记录，成功后统一刷新列表、智能默认值与首页看板缓存。 */
+/**
+ * 返回按宝宝作用域统一失效记录/看板/默认值缓存的稳定回调，
+ * 供批量补录等延后刷新会话在关闭、切娃或卸载时集中刷新，避免视图组件直接耦合 QueryClient。
+ */
+export function useInvalidateBabyRecords() {
+  const queryClient = useQueryClient();
+  return useCallback(
+    (babyId: number) => {
+      invalidateBabyDomain(queryClient, babyId, 'records');
+    },
+    [queryClient],
+  );
+}
+
+/**
+ * 单事务批量创建喂养与护理记录：
+ * 刻意不触发单次写入后的全量缓存失效，并返回实际落库的 babyId，
+ * 由批量补录会话在「保存并关闭」/ 关闭抽屉 / 切娃 / 卸载时经 useInvalidateBabyRecords 统一刷新一次。
+ */
 export function useBatchCreateRecordsMutation() {
   return useBabyMutation({
-    mutationFn: (babyId, variables: BatchCreateRecordsVariables) => {
+    mutationFn: async (babyId, variables: BatchCreateRecordsVariables) => {
       const { force, ...body } = variables;
-      return babyApiRequest<BatchCreateRecordsResult>(babyId, '/records/batch', {
+      const result = await babyApiRequest<BatchCreateRecordsResult>(babyId, '/records/batch', {
         method: 'POST',
         query: force ? { force: 'true' } : undefined,
         body,
       });
+      return { ...result, babyId };
     },
-    invalidate: 'records',
   });
 }
 
 /**
  * 撤销单次批量补录生成的全部记录：
- * 逐条调用既有 DELETE 接口；对已删除（404）按幂等成功处理，若中途部分失败则保留未删项并仍刷新已生效缓存。
+ * 并发调用既有 DELETE 接口以压缩 RTT；对已删除（404）按幂等成功处理，若中途部分失败则保留未删项并反馈是否产生过生效删除与目标 babyId，
+ * 同样延后至批量补录会话关闭时统一失效背景缓存。
  */
 export function useUndoBatchRecordsMutation() {
   return useBabyMutation({
-    mutationFn: async (targetBabyId, targets: readonly BatchUndoTarget[], queryClient) => {
+    mutationFn: async (targetBabyId, targets: readonly BatchUndoTarget[]) => {
+      const settled = await Promise.allSettled(
+        targets.map((target) => deleteRecord(targetBabyId, target.category, target.id)),
+      );
+
       const remaining: BatchUndoTarget[] = [];
       let deletedAny = false;
       let firstError = '';
 
-      for (const target of targets) {
-        try {
-          await deleteRecord(targetBabyId, target.category, target.id);
+      settled.forEach((outcome, index) => {
+        const target = targets[index];
+        if (!target) return;
+        if (outcome.status === 'fulfilled') {
           deletedAny = true;
-        } catch (cause) {
-          if (cause instanceof ApiError && cause.status === 404) {
-            deletedAny = true;
-            continue;
-          }
-          remaining.push(target);
-          if (!firstError) {
-            firstError = cause instanceof Error ? cause.message : '撤销失败，请稍后重试';
-          }
+          return;
         }
-      }
+        const cause = outcome.reason;
+        if (cause instanceof ApiError && cause.status === 404) {
+          deletedAny = true;
+          return;
+        }
+        remaining.push(target);
+        if (!firstError) {
+          firstError = cause instanceof Error ? cause.message : '撤销失败，请稍后重试';
+        }
+      });
 
-      if (deletedAny) {
-        invalidateBabyDomain(queryClient, targetBabyId, 'records');
-      }
-      return { remaining, firstError };
+      return { remaining, firstError, deletedAny, babyId: targetBabyId };
     },
   });
 }

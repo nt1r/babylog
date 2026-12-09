@@ -22,6 +22,10 @@ export const Route = createFileRoute('/_app/health')({
 const META = RECORD_CATEGORY_META.health;
 const SUBTYPE_TABS = [{ value: 'all', label: '全部' }, ...CLINICAL_HEALTH_SUBTYPE_OPTIONS] as const;
 
+function getHealthDateKey(rec: HealthRecord): string {
+  return getLocalDateKeyFromISO(rec.recorded_at);
+}
+
 function formatHealthSummary(sum?: HealthDailySummary): string {
   if (!sum) return '';
   const parts: string[] = [];
@@ -128,7 +132,7 @@ function HealthPage() {
         emptyDescription="把体温变化、退烧或维 D 用药时间记在一起，随时查看。"
         deleteDialogTitle="确认删除这条健康记录？"
         deleteSuccessToast="健康记录已删除"
-        getDateKey={(rec) => getLocalDateKeyFromISO(rec.recorded_at)}
+        getDateKey={getHealthDateKey}
         formatDailySummary={formatHealthSummary}
         describeRow={describeHealth}
         formatDeleteDescription={(rec) => {

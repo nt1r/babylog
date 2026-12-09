@@ -906,12 +906,20 @@ func (s *Store) ReadWindow(ctx context.Context, babyID int64, q WindowQuery) (*W
 		}
 	}
 	if wantSleep {
+		// 刻意省略 SQL ORDER BY started_at：在同时含 ended_at > ? 与 started_at < ? 谓词时，
+		// 显式按 started_at 排序会诱导 SQLite 选用 idx_sleep_baby_started 扫描出生以来的全部历史睡眠；
+		// 改走 idx_sleep_baby_ended 精确命中窗口内少量记录后在 Go 侧按 (started_at ASC, id ASC) 排序。
 		if err := s.db.WithContext(ctx).
 			Where("baby_id = ? AND ended_at > ? AND started_at < ?", babyID, startUTC, endUTC).
-			Order("started_at ASC, id ASC").
 			Find(&snap.Sleeps).Error; err != nil {
 			return nil, err
 		}
+		sort.Slice(snap.Sleeps, func(i, j int) bool {
+			if snap.Sleeps[i].StartedAt != snap.Sleeps[j].StartedAt {
+				return snap.Sleeps[i].StartedAt < snap.Sleeps[j].StartedAt
+			}
+			return snap.Sleeps[i].ID < snap.Sleeps[j].ID
+		})
 	}
 	if wantCare {
 		if err := s.db.WithContext(ctx).
@@ -981,40 +989,50 @@ func resolveWindowCategories(cats []WindowCategory) (feeding, sleep, care, healt
 	return feeding, sleep, care, health, growth, nil
 }
 
-type growthMetricKind uint8
-
-const (
-	// 使用 Go 的 iota + 1 从 1 起递增，跳过零值 0 以防未初始化枚举变量误命中有效维度分支。
-	growthMetricWeight growthMetricKind = iota + 1
-	growthMetricHeight
-	growthMetricHead
-)
-
-// latestGrowthMetric 按指定体格维度枚举读取最近一条对应列非空的生长测量记录（全静态 SQL 条件，无字符串拼接）。
-func (s *Store) latestGrowthMetric(ctx context.Context, babyID int64, metric growthMetricKind) (*HealthRecord, error) {
-	var cond string
-	switch metric {
-	case growthMetricWeight:
-		cond = "baby_id = ? AND subtype = ? AND weight_kg IS NOT NULL"
-	case growthMetricHeight:
-		cond = "baby_id = ? AND subtype = ? AND height_cm IS NOT NULL"
-	case growthMetricHead:
-		cond = "baby_id = ? AND subtype = ? AND head_cm IS NOT NULL"
-	default:
-		return nil, nil
-	}
-	var rec HealthRecord
-	if err := s.db.WithContext(ctx).
-		Where(cond, babyID, HealthSubtypeGrowth).
+// readLatestGrowthMetrics 经单次倒序游标扫描生长测量记录，按体重/身高/头围各自取最近一条非空值，
+// 三项全部命中即提前终止扫描以减少读行开销。
+func (s *Store) readLatestGrowthMetrics(ctx context.Context, babyID int64, dst *GrowthHighlights) error {
+	rows, err := s.db.WithContext(ctx).
+		Model(&HealthRecord{}).
+		Select("recorded_at, weight_kg, height_cm, head_cm").
+		Where("baby_id = ? AND subtype = ?", babyID, HealthSubtypeGrowth).
 		Order("recorded_at DESC, id DESC").
-		Limit(1).
-		Find(&rec).Error; err != nil {
-		return nil, err
+		Rows()
+	if err != nil {
+		return err
 	}
-	if rec.ID == 0 {
-		return nil, nil
+	defer func() { _ = rows.Close() }()
+
+	for rows.Next() {
+		var (
+			recordedAt string
+			weightKg   *float64
+			heightCm   *float64
+			headCm     *float64
+		)
+		if scanErr := rows.Scan(&recordedAt, &weightKg, &heightCm, &headCm); scanErr != nil {
+			return scanErr
+		}
+		if dst.LatestWeightKg == nil && weightKg != nil {
+			v, ts := *weightKg, recordedAt
+			dst.LatestWeightKg = &v
+			dst.WeightRecordedAt = &ts
+		}
+		if dst.LatestHeightCm == nil && heightCm != nil {
+			v, ts := *heightCm, recordedAt
+			dst.LatestHeightCm = &v
+			dst.HeightRecordedAt = &ts
+		}
+		if dst.LatestHeadCm == nil && headCm != nil {
+			v, ts := *headCm, recordedAt
+			dst.LatestHeadCm = &v
+			dst.HeadRecordedAt = &ts
+		}
+		if dst.LatestWeightKg != nil && dst.LatestHeightCm != nil && dst.LatestHeadCm != nil {
+			break
+		}
 	}
-	return &rec, nil
+	return rows.Err()
 }
 
 // ReadLatestHighlights 读取指定宝宝跨时间窗口的最近照护标记（上次喂养、上次换尿布、最近体温）
@@ -1026,6 +1044,7 @@ func (s *Store) ReadLatestHighlights(ctx context.Context, babyID int64) (*Latest
 
 	var latestFeeding FeedingRecord
 	if err := s.db.WithContext(ctx).
+		Select("id, recorded_at").
 		Where("baby_id = ?", babyID).
 		Order("recorded_at DESC, id DESC").
 		Limit(1).
@@ -1039,6 +1058,7 @@ func (s *Store) ReadLatestHighlights(ctx context.Context, babyID int64) (*Latest
 
 	var latestTemp HealthRecord
 	if err := s.db.WithContext(ctx).
+		Select("id, recorded_at, temperature_c").
 		Where("baby_id = ? AND subtype = ?", babyID, HealthSubtypeTemperature).
 		Order("recorded_at DESC, id DESC").
 		Limit(1).
@@ -1054,6 +1074,7 @@ func (s *Store) ReadLatestHighlights(ctx context.Context, babyID int64) (*Latest
 
 	var latestDiaper CareRecord
 	if err := s.db.WithContext(ctx).
+		Select("id, recorded_at").
 		Where("baby_id = ? AND subtype = ?", babyID, CareSubtypeDiaper).
 		Order("recorded_at DESC, id DESC").
 		Limit(1).
@@ -1065,58 +1086,33 @@ func (s *Store) ReadLatestHighlights(ctx context.Context, babyID int64) (*Latest
 		hl.LastDiaperAt = &ts
 	}
 
-	// 体重/身高/头围各自独立取最近一次非空记录，避免单次部分测量将其他维度覆盖为空。
-	if rec, err := s.latestGrowthMetric(ctx, babyID, growthMetricWeight); err != nil {
+	// 体重/身高/头围通过单次倒序游标各自独立取最近一次非空记录，避免单次部分测量将其他维度覆盖为空。
+	if err := s.readLatestGrowthMetrics(ctx, babyID, &hl.Growth); err != nil {
 		return nil, err
-	} else if rec != nil && rec.WeightKg != nil {
-		v, ts := *rec.WeightKg, rec.RecordedAt
-		hl.Growth.LatestWeightKg = &v
-		hl.Growth.WeightRecordedAt = &ts
 	}
 
-	if rec, err := s.latestGrowthMetric(ctx, babyID, growthMetricHeight); err != nil {
-		return nil, err
-	} else if rec != nil && rec.HeightCm != nil {
-		v, ts := *rec.HeightCm, rec.RecordedAt
-		hl.Growth.LatestHeightCm = &v
-		hl.Growth.HeightRecordedAt = &ts
+	// 使用窗口函数 COUNT(*) OVER () 在单次查询中同步取得累计出牙条数与最近一次出牙记录。
+	var teethRow struct {
+		RecordedAt string  `gorm:"column:recorded_at"`
+		ToothNote  *string `gorm:"column:tooth_note"`
+		TotalCount int64   `gorm:"column:total_count"`
 	}
-
-	if rec, err := s.latestGrowthMetric(ctx, babyID, growthMetricHead); err != nil {
-		return nil, err
-	} else if rec != nil && rec.HeadCm != nil {
-		v, ts := *rec.HeadCm, rec.RecordedAt
-		hl.Growth.LatestHeadCm = &v
-		hl.Growth.HeadRecordedAt = &ts
-	}
-
-	// 累计出牙数按 subtype = 'teeth' 的记录条数统计（不解析备注文本），
-	// 且仅在存在出牙记录时再查最近一条，避免无记录时的多余查询。
-	var teethCount int64
 	if err := s.db.WithContext(ctx).
 		Model(&HealthRecord{}).
+		Select("recorded_at, tooth_note, COUNT(*) OVER () AS total_count").
 		Where("baby_id = ? AND subtype = ?", babyID, HealthSubtypeTeeth).
-		Count(&teethCount).Error; err != nil {
+		Order("recorded_at DESC, id DESC").
+		Limit(1).
+		Find(&teethRow).Error; err != nil {
 		return nil, err
 	}
-	hl.Growth.TeethCount = int(teethCount)
-
-	if teethCount > 0 {
-		var latestTooth HealthRecord
-		if err := s.db.WithContext(ctx).
-			Where("baby_id = ? AND subtype = ?", babyID, HealthSubtypeTeeth).
-			Order("recorded_at DESC, id DESC").
-			Limit(1).
-			Find(&latestTooth).Error; err != nil {
-			return nil, err
-		}
-		if latestTooth.ID > 0 {
-			ts := latestTooth.RecordedAt
-			hl.Growth.LatestToothAt = &ts
-			if latestTooth.ToothNote != nil {
-				note := *latestTooth.ToothNote
-				hl.Growth.LatestToothNote = &note
-			}
+	if teethRow.TotalCount > 0 {
+		hl.Growth.TeethCount = int(teethRow.TotalCount)
+		ts := teethRow.RecordedAt
+		hl.Growth.LatestToothAt = &ts
+		if teethRow.ToothNote != nil {
+			note := *teethRow.ToothNote
+			hl.Growth.LatestToothNote = &note
 		}
 	}
 

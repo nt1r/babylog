@@ -50,6 +50,10 @@ _Avoid_: 身高体重 (as a subtype label; use only for individual measurement f
 A soft-confirmation safeguard on Daily Record creation and edits that flags suspected near-time duplicates, overlapping Sleep intervals, and numeric outliers for User confirmation without blocking legitimate exceptions.
 _Avoid_: Duplicate check, form validation, anomaly filter
 
+**Batch Backfill**:
+A continuous, single-timestamp backfill workflow for recording co-occurring Feeding (direct breastfeeding, bottle-fed breast milk, formula) and diaper Care entries atomically under a Baby Profile, with sticky date progression and per-point session undo.
+_Avoid_: Batch form, bulk import, mass entry (distinct from multi-dose Vaccine scheduling or completion)
+
 ### Summaries & Insights
 
 **Daily Summary**:
