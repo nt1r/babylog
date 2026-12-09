@@ -73,7 +73,14 @@ func TestReadWindowBoundariesAndOverlap(t *testing.T) {
 	}, records.WriteOptions{Force: true}); err != nil {
 		t.Fatalf("create today feeding: %v", err)
 	}
-	// 跨夜睡眠：前一天 22:00 -> 今日 06:00（与今日窗口存在交集，应包含）
+	// 跨夜睡眠：前一天 22:00 -> 今日 06:00（与今日窗口存在交集，应包含）；先写入今日晚些时段的小睡，验证 ReadWindow 仍按 started_at ASC 升序返回。
+	if _, err := store.CreateSleep(ctx, babyID, records.SleepInput{
+		Subtype:   records.SleepSubtypeNap,
+		StartedAt: "2026-11-23T13:00:00+08:00",
+		EndedAt:   "2026-11-23T14:00:00+08:00",
+	}); err != nil {
+		t.Fatalf("create afternoon nap: %v", err)
+	}
 	if _, err := store.CreateSleep(ctx, babyID, records.SleepInput{
 		Subtype:   records.SleepSubtypeNight,
 		StartedAt: "2026-11-22T22:00:00+08:00",
@@ -126,8 +133,8 @@ func TestReadWindowBoundariesAndOverlap(t *testing.T) {
 	if len(snap.Feedings) != 1 || snap.Feedings[0].AmountML == nil || *snap.Feedings[0].AmountML != 120 {
 		t.Fatalf("expected 1 today feeding (120ml), got %#v", snap.Feedings)
 	}
-	if len(snap.Sleeps) != 1 || snap.Sleeps[0].Subtype != records.SleepSubtypeNight {
-		t.Fatalf("expected 1 overlapping night sleep, got %#v", snap.Sleeps)
+	if len(snap.Sleeps) != 2 || snap.Sleeps[0].Subtype != records.SleepSubtypeNight || snap.Sleeps[1].Subtype != records.SleepSubtypeNap {
+		t.Fatalf("expected 2 sleeps ordered ascending by started_at (night then nap), got %#v", snap.Sleeps)
 	}
 	if len(snap.Cares) != 1 || len(snap.Healths) != 1 || len(snap.Growths) != 2 {
 		t.Fatalf("expected 1 care, 1 clinical health & 2 growths, got cares=%d healths=%d growths=%d", len(snap.Cares), len(snap.Healths), len(snap.Growths))

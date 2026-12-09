@@ -1,6 +1,6 @@
 import { format } from 'date-fns';
 import { AlertCircle, AlertTriangle, ClipboardList, Sparkles } from 'lucide-react';
-import { type FormEvent, useEffect, useRef, useState } from 'react';
+import { type FormEvent, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { EntityDrawer } from '@/components/entity-drawer';
 import { EntryGuardDialog } from '@/components/entry-guard/entry-guard-dialog';
 import { CareFields } from '@/components/quick-record/care-fields';
@@ -40,9 +40,15 @@ interface PendingQuickGuard {
   readonly warnings: readonly EntryGuardWarning[];
 }
 
+interface QuickRecordDrawerProps {
+  readonly open: boolean;
+  readonly onOpenChangeComplete?: (open: boolean) => void;
+}
+
+const EMPTY_WARNINGS: readonly EntryGuardWarning[] = [];
+
 /** 四类日常记录统一快捷录入与编辑抽屉（含智能默认值双守卫、Entry Guard 软确认与提交中防误关保护）。 */
-export function QuickRecordDrawer() {
-  const open = useOverlayStore((state) => state.active === 'quick-record');
+export function QuickRecordDrawer({ open, onOpenChangeComplete }: QuickRecordDrawerProps) {
   const intent = useOverlayStore((state) => state.quickRecordIntent);
   const closeOverlay = useOverlayStore((state) => state.close);
   const openBatchRecord = useOverlayStore((state) => state.openBatchRecord);
@@ -151,6 +157,9 @@ export function QuickRecordDrawer() {
     }
   }
 
+  const confirmGuardRef = useRef<() => Promise<void>>(async () => undefined);
+  const savePendingRef = useRef(saveMutation.isPending);
+
   async function handleConfirmGuard() {
     // 同步防重入锁：force=true 会绕过 Entry Guard，必须拦截同帧双击「仍要保存」避免并发双写。
     if (!pendingGuard || submitLockRef.current || saveMutation.isPending) return;
@@ -169,6 +178,19 @@ export function QuickRecordDrawer() {
     }
   }
 
+  useLayoutEffect(() => {
+    confirmGuardRef.current = handleConfirmGuard;
+    savePendingRef.current = saveMutation.isPending;
+  });
+
+  const handleCancelGuard = useCallback(() => {
+    if (!savePendingRef.current) setPendingGuard(null);
+  }, []);
+
+  const handleConfirmGuardStable = useCallback(() => {
+    void confirmGuardRef.current();
+  }, []);
+
   const drawerLocked = saveMutation.isPending || pendingGuard !== null;
 
   const drawerTitle = isEdit
@@ -185,6 +207,7 @@ export function QuickRecordDrawer() {
         onOpenChange={(next) => {
           if (!next && !drawerLocked) closeOverlay('quick-record');
         }}
+        onOpenChangeComplete={onOpenChangeComplete}
         title={drawerTitle}
         icon={<Sparkles className="size-4.5" />}
         badge={
@@ -356,14 +379,12 @@ export function QuickRecordDrawer() {
 
       <EntryGuardDialog
         open={pendingGuard !== null}
-        warnings={pendingGuard?.warnings ?? []}
+        warnings={pendingGuard?.warnings ?? EMPTY_WARNINGS}
         pending={saveMutation.isPending}
         cancelLabel="返回修改"
         confirmLabel="仍要保存"
-        onCancel={() => {
-          if (!saveMutation.isPending) setPendingGuard(null);
-        }}
-        onConfirm={handleConfirmGuard}
+        onCancel={handleCancelGuard}
+        onConfirm={handleConfirmGuardStable}
       />
     </>
   );

@@ -95,7 +95,7 @@
 | 跨模块闭环 | `cross_module_journeys_test.go` / `TestBabyBirthDateCorrectionRecalculatesVaccines` | 跨模块边界 | 更正宝宝出生日期后，未手填 `planned_date` 的待接种疫苗自动按新出生日重算排期与状态，手动 `planned_date` 与已接种剂次不变 |
 | 跨模块闭环 | `cross_module_journeys_test.go` / `TestMultiUserMultiBabyFullIsolationJourney` | 跨模块主流程 | 管理员创建普通用户 → 强制改密 → 双娃记录/看板/趋势/疫苗严格按 `:babyId` 隔离 → 管理员与用户间零越权 |
 | 安全与基础设施 | `security_and_static_test.go` / `TestAPISecurityGuards` | 安全防线 | POST/PUT/PATCH/DELETE 跨源与 `Origin: null` 403、无 Origin 放行、415、413（含 chunked）、未知字段/尾随 JSON 400、405、404 与 Panic 500 |
-| 安全与基础设施 | `security_and_static_test.go` / `TestStaticAssetsAndSPAFallback` | 基础设施 | SPA 回退 `index.html`（GET/HEAD）、PWA 缓存策略、路径穿越/反斜杠/符号链接 404、非 GET 405、空字节 400 与未构建提示 |
+| 安全与基础设施 | `security_and_static_test.go` / `TestStaticAssetsAndSPAFallback` | 基础设施 | SPA 回退 `index.html`（GET/HEAD）、PWA 缓存策略、ETag 304/gzip 协商、路径穿越/反斜杠/符号链接 404、非 GET 405、空字节 400 与未构建提示 |
 | CLI 与进程 | `cmd/babylog/cli_test.go` / `TestCLIAdminInitSuccessAndDuplicateGuard` | 正常主流程 | 真实二进制 `admin init` 保留密码空格仅裁单个 CRLF、自定义用户名、重复拒绝保留原账号及相对路径默认 `admin` 初始化认证 |
 | CLI 与进程 | `cmd/babylog/cli_test.go` / `TestCLIAdminInitInvalidPasswordAndArgsGuards` | 失败/拒绝 | 拒绝过短/超长密码文件、目录路径、非法参数与非法用户名，并验证 SQLite 零管理员落库 |
 | CLI 与进程 | `cmd/babylog/cli_test.go` / `TestCLIServeRestartPersistenceLifecycle` | 正常主流程 | 编译产物启动监听、登录建档写入记录、`SIGTERM` 优雅退出并复用同目录重启回读数据完好 |

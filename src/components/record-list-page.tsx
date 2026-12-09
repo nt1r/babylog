@@ -1,6 +1,6 @@
 import { parseISO } from 'date-fns';
 import { AlertCircle, CopyPlus, type LucideIcon, PencilIcon, PlusIcon, RotateCw, Trash2Icon } from 'lucide-react';
-import { type ReactNode, useState } from 'react';
+import { memo, type ReactNode, useCallback, useMemo, useState } from 'react';
 import { LittleMoments } from '@/components/brand/little-moments';
 import { DeleteConfirmDialog } from '@/components/delete-confirm-dialog';
 import { ListPageCard } from '@/components/list-page-card';
@@ -13,6 +13,7 @@ import { Spinner } from '@/components/ui/spinner';
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { toast } from '@/components/ui/toast';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
+import { useIsMobile } from '@/hooks/use-mobile';
 import type { RecordCategory } from '@/lib/categories';
 import {
   type DailySummaryOf,
@@ -188,12 +189,15 @@ function RecordDayGroup({
   );
 }
 
-function RecordRowCard({
+function RecordRowCardInner<T>({
+  record,
   timeLabel,
   timeLabelClassName,
   showTimelineDot = true,
+  isMobile,
   dotTone,
-  badge,
+  badgeLabel,
+  badgeVariant,
   title,
   subtitle,
   note,
@@ -201,23 +205,65 @@ function RecordRowCard({
   onDuplicate,
   onDelete,
 }: {
+  readonly record: T;
   readonly timeLabel: string;
   readonly timeLabelClassName?: string;
   readonly showTimelineDot?: boolean;
+  readonly isMobile: boolean;
   readonly dotTone: RecordCategory | 'warning' | 'destructive';
-  readonly badge: ReactNode;
+  readonly badgeLabel: string;
+  readonly badgeVariant: RecordCategory | 'warning' | 'destructive';
   readonly title: string;
   readonly subtitle?: string;
   readonly note?: string;
-  readonly onEdit: () => void;
-  readonly onDuplicate?: () => void;
-  readonly onDelete: () => void;
+  readonly onEdit: (record: T) => void;
+  readonly onDuplicate?: (record: T) => void;
+  readonly onDelete: (record: T) => void;
 }) {
+  const duplicateButton = onDuplicate ? (
+    <Button
+      type="button"
+      variant="ghost"
+      size="sm"
+      onClick={() => onDuplicate(record)}
+      className="h-9 px-2.5 text-xs text-muted-foreground hover:text-foreground sm:h-8"
+    >
+      <CopyPlus className="size-3.5" />
+      再记一笔
+    </Button>
+  ) : null;
+
+  const editButton = (
+    <Button
+      type="button"
+      variant="ghost"
+      size="icon-sm"
+      aria-label="编辑记录"
+      onClick={() => onEdit(record)}
+      className="size-9 text-muted-foreground hover:text-foreground sm:size-8"
+    >
+      <PencilIcon className="size-4" />
+    </Button>
+  );
+
+  const deleteButton = (
+    <Button
+      type="button"
+      variant="ghost"
+      size="icon-sm"
+      aria-label="删除记录"
+      onClick={() => onDelete(record)}
+      className="ml-2 size-9 text-muted-foreground hover:bg-destructive-soft/70 hover:text-destructive sm:ml-1.5 sm:size-8"
+    >
+      <Trash2Icon className="size-4" />
+    </Button>
+  );
+
   const card = (
     <div className="flex flex-col gap-2.5 rounded-xl border border-border/80 bg-background/60 px-3.5 py-3 transition-colors hover:border-primary/40 sm:flex-row sm:items-center sm:justify-between">
       <button
         type="button"
-        onClick={onEdit}
+        onClick={() => onEdit(record)}
         className="flex min-w-0 flex-1 cursor-pointer items-start gap-3 rounded-lg text-left outline-none focus-visible:ring-2 focus-visible:ring-ring"
       >
         <span
@@ -227,7 +273,7 @@ function RecordRowCard({
         </span>
         <div className="min-w-0 space-y-1">
           <div className="flex flex-wrap items-center gap-2">
-            {badge}
+            <Badge variant={badgeVariant}>{badgeLabel}</Badge>
             <span className="text-sm font-medium text-foreground tabular-nums">{title}</span>
           </div>
           {subtitle ? <p className="text-xs text-muted-foreground tabular-nums">{subtitle}</p> : null}
@@ -235,61 +281,32 @@ function RecordRowCard({
         </div>
       </button>
 
-      {/* 放大触控面积并在编辑与删除之间拉大安全间距，降低移动端单手误触删除风险 */}
+      {/* 放大触控面积并在编辑与删除之间拉大安全间距；移动端跳过悬浮 Tooltip 减少每行 3 个浮层原语实例 */}
       <div className="flex shrink-0 items-center justify-end gap-2">
-        {onDuplicate ? (
-          <Tooltip>
-            <TooltipTrigger
-              render={
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  onClick={onDuplicate}
-                  className="h-9 px-2.5 text-xs text-muted-foreground hover:text-foreground sm:h-8"
-                />
-              }
-            >
-              <CopyPlus className="size-3.5" />
-              再记一笔
-            </TooltipTrigger>
-            <TooltipContent>基于该条时间与内容再记一笔</TooltipContent>
-          </Tooltip>
-        ) : null}
-        <Tooltip>
-          <TooltipTrigger
-            render={
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon-sm"
-                aria-label="编辑记录"
-                onClick={onEdit}
-                className="size-9 text-muted-foreground hover:text-foreground sm:size-8"
-              />
-            }
-          >
-            <PencilIcon className="size-4" />
-          </TooltipTrigger>
-          <TooltipContent>编辑记录</TooltipContent>
-        </Tooltip>
-        <Tooltip>
-          <TooltipTrigger
-            render={
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon-sm"
-                aria-label="删除记录"
-                onClick={onDelete}
-                className="ml-2 size-9 text-muted-foreground hover:bg-destructive-soft/70 hover:text-destructive sm:ml-1.5 sm:size-8"
-              />
-            }
-          >
-            <Trash2Icon className="size-4" />
-          </TooltipTrigger>
-          <TooltipContent>删除记录</TooltipContent>
-        </Tooltip>
+        {isMobile ? (
+          <>
+            {duplicateButton}
+            {editButton}
+            {deleteButton}
+          </>
+        ) : (
+          <>
+            {duplicateButton ? (
+              <Tooltip>
+                <TooltipTrigger render={duplicateButton} />
+                <TooltipContent>基于该条时间与内容再记一笔</TooltipContent>
+              </Tooltip>
+            ) : null}
+            <Tooltip>
+              <TooltipTrigger render={editButton} />
+              <TooltipContent>编辑记录</TooltipContent>
+            </Tooltip>
+            <Tooltip>
+              <TooltipTrigger render={deleteButton} />
+              <TooltipContent>删除记录</TooltipContent>
+            </Tooltip>
+          </>
+        )}
       </div>
     </div>
   );
@@ -311,6 +328,8 @@ function RecordRowCard({
     </div>
   );
 }
+
+const RecordRowCard = memo(RecordRowCardInner) as typeof RecordRowCardInner;
 
 interface SubtypeTabOption {
   readonly value: string;
@@ -391,6 +410,7 @@ export function RecordListPage<C extends RecordCategory>(props: RecordListPagePr
   // 仅默认分组列表且走快捷记录抽屉时展示「再记一笔」，避免自定义编辑抽屉（如生长发育）误触发 QuickRecordDrawer。
   const enableDuplicate = !isFlat && !onEdit;
 
+  const isMobile = useIsMobile();
   const [filter, setFilter] = useState('all');
   const [range, setRange] = useState<RecordRange>(defaultRange);
   const [deleting, setDeleting] = useState<RecordOf<C> | null>(null);
@@ -399,8 +419,12 @@ export function RecordListPage<C extends RecordCategory>(props: RecordListPagePr
   const listQuery = useRecordListQuery(category, { subtype: querySubtype, range });
   const deleteMutation = useDeleteRecordMutation();
 
-  const { items, total, dailySummaries } = flattenInfiniteList(listQuery.data);
-  const groups = props.layout === 'flat' ? [] : groupItemsByDateKey(items, props.getDateKey);
+  const getDateKey = props.layout === 'flat' ? undefined : props.getDateKey;
+  const { items, total, dailySummaries } = useMemo(() => flattenInfiniteList(listQuery.data), [listQuery.data]);
+  const groups = useMemo(() => {
+    if (isFlat || !getDateKey) return [];
+    return groupItemsByDateKey(items, getDateKey);
+  }, [isFlat, items, getDateKey]);
 
   function handleOpenCreate() {
     if (onCreate) {
@@ -410,13 +434,27 @@ export function RecordListPage<C extends RecordCategory>(props: RecordListPagePr
     useOverlayStore.getState().openQuickCreate(category, filter === 'all' ? undefined : filter);
   }
 
-  function handleEdit(rec: RecordOf<C>) {
-    if (onEdit) {
-      onEdit(rec);
-      return;
-    }
-    useOverlayStore.getState().openQuickEdit(toEditableRecord(category, rec));
-  }
+  const handleEdit = useCallback(
+    (rec: RecordOf<C>) => {
+      if (onEdit) {
+        onEdit(rec);
+        return;
+      }
+      useOverlayStore.getState().openQuickEdit(toEditableRecord(category, rec));
+    },
+    [category, onEdit],
+  );
+
+  const handleDuplicate = useCallback(
+    (rec: RecordOf<C>) => {
+      useOverlayStore.getState().openQuickDuplicate(toEditableRecord(category, rec));
+    },
+    [category],
+  );
+
+  const handleRequestDelete = useCallback((rec: RecordOf<C>) => {
+    setDeleting(rec);
+  }, []);
 
   async function handleConfirmDelete() {
     if (!deleting || deleteMutation.isPending) return;
@@ -431,24 +469,24 @@ export function RecordListPage<C extends RecordCategory>(props: RecordListPagePr
 
   function renderRow(rec: RecordOf<C>) {
     const row = describeRow(rec);
+    const tone = row.badgeVariant ?? category;
     return (
       <RecordRowCard
         key={rec.id}
+        record={rec}
         timeLabel={row.timeLabel}
         timeLabelClassName={isFlat ? 'min-w-16' : undefined}
         showTimelineDot={!isFlat}
-        dotTone={row.badgeVariant ?? category}
-        badge={<Badge variant={row.badgeVariant ?? category}>{row.badge}</Badge>}
+        isMobile={isMobile}
+        dotTone={tone}
+        badgeLabel={row.badge}
+        badgeVariant={tone}
         title={row.title}
         subtitle={row.subtitle}
         note={rec.note}
-        onEdit={() => handleEdit(rec)}
-        onDuplicate={
-          enableDuplicate
-            ? () => useOverlayStore.getState().openQuickDuplicate(toEditableRecord(category, rec))
-            : undefined
-        }
-        onDelete={() => setDeleting(rec)}
+        onEdit={handleEdit}
+        onDuplicate={enableDuplicate ? handleDuplicate : undefined}
+        onDelete={handleRequestDelete}
       />
     );
   }

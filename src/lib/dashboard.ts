@@ -23,8 +23,9 @@ import {
   summarizeVaccineMetrics,
   type VaccineOverviewResponse,
 } from '@/lib/vaccines';
+import { useOverlayStore } from '@/stores/overlays';
 
-interface DashboardSummary {
+export interface DashboardSummary {
   date: string;
   feeding: FeedingDailySummary & {
     last_feeding_at: string | null;
@@ -582,11 +583,12 @@ export function buildDashboardOneTapPresets(
   ];
 }
 
-/** 首页今日汇总查询：每 60 秒轮询刷新，供首页看板实时展示照护概览。 */
+/** 首页今日汇总查询：每 60 秒轮询刷新，全局浮层（如批量补录）打开期间暂停后台轮询避免争抢锁与重绘。 */
 export function useDashboardSummaryQuery() {
+  const hasActiveGlobalOverlay = useOverlayStore((state) => state.active !== null);
   return useBabyQuery({
     ...dashboardSummaryQueryOptions<DashboardSummary>(),
-    refetchInterval: 60_000,
+    refetchInterval: hasActiveGlobalOverlay ? false : 60_000,
   });
 }
 

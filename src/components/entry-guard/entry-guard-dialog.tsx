@@ -1,4 +1,5 @@
 import { AlertTriangle } from 'lucide-react';
+import { memo, useMemo } from 'react';
 import {
   AlertDialog,
   AlertDialogAction,
@@ -30,7 +31,7 @@ interface EntryGuardDialogProps {
  * 面向快记、批量补录与一键直记三端复用，一次汇总展示单次提交的全部疑似重复、睡眠重叠与数值离群提醒，
  * pending 期间锁定一切关闭动作，避免强提落库中途丢失状态反馈。
  */
-export function EntryGuardDialog({
+export const EntryGuardDialog = memo(function EntryGuardDialog({
   open,
   warnings,
   pending = false,
@@ -39,8 +40,11 @@ export function EntryGuardDialog({
   onCancel,
   onConfirm,
 }: EntryGuardDialogProps) {
-  const formatted = warnings.map((warning, index) => formatEntryGuardWarning(warning, index));
-  const title = resolveEntryGuardDialogTitle(warnings);
+  const formatted = useMemo(
+    () => (warnings.length > 0 ? warnings.map((warning, index) => formatEntryGuardWarning(warning, index)) : []),
+    [warnings],
+  );
+  const title = useMemo(() => resolveEntryGuardDialogTitle(warnings), [warnings]);
 
   return (
     <AlertDialog open={open} onOpenChange={(next) => (!next && !pending ? onCancel() : undefined)}>
@@ -109,4 +113,4 @@ export function EntryGuardDialog({
       </AlertDialogContent>
     </AlertDialog>
   );
-}
+});
