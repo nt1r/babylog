@@ -57,7 +57,8 @@ pnpm verify:ui "$TMP_DIR/preview.tsx" --out "$TMP_DIR"
 ```
 
 常用参数：
-- `--out <dir>`：批量输出 `mobile-light.png`、`mobile-dark.png`、`desktop-light.png`、`desktop-dark.png` 到临时目录（内置处理 `?theme=dark` 类名写入、macOS `390px` 窄屏容器及 Base UI `Drawer`/`Dialog`/`AlertDialog` Portal 限宽，并自动探测横向溢出输出 `WARN <view> horizontal overflow`）；省略 `--out` 时仅启动服务并打印 `PREVIEW_URL` 供交互调试。
+- `--out <dir>`：批量输出 `mobile-light.png`、`mobile-dark.png`、`desktop-light.png`、`desktop-dark.png` 到临时目录（内置处理 `?theme=dark` 类名写入、macOS `390px` 窄屏容器及 Base UI `Drawer`/`Dialog`/`AlertDialog` Portal 限宽，自动探测横向溢出并捕获 Vite 转换错误与页面运行时异常返回非零退出码）；省略 `--out` 与 `--dump-dom` 时仅启动服务并打印 `PREVIEW_URL` 供交互调试。
+- `--dump-dom`：输出无头渲染后的 DOM 到 stdout（默认单视口 `mobile-light`），便于直接断言 `data-starting-style` / `data-open` 等交互过渡属性。
 - `--views mobile-light,desktop-dark`：按需筛选视口；`--budget 3500`：调高虚拟时钟预算；`--no-animations`：禁用过渡与动画以定格终态配色；`--fail-on-overflow`：任一视口检出横向溢出时返回非零退出码。
 
 核验要点（截图留在 `$TMPDIR`，用读图工具审视后随 `trap` 或 `rm -rf` 一并清理）：

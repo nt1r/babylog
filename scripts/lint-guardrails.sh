@@ -69,6 +69,17 @@ if grep -rnE '\b(min-h-screen|h-screen|100vh)\b' src/; then
   exit 1
 fi
 
+# 5.1 移动端 60fps 合成器红线：禁用高开销 backdrop-blur 与宽泛 transition-all（详见 docs/design-system.md）
+if grep -rnE '\bbackdrop-blur\b' src/; then
+  echo 'Avoid backdrop-blur in src/ (use semantic overlay-scrim or high-opacity surfaces per docs/design-system.md)' >&2
+  exit 1
+fi
+
+if grep -rnE '\btransition-all\b' src/; then
+  echo 'Avoid transition-all in src/ (narrow to explicit properties such as transition-colors or transition-[transform,opacity])' >&2
+  exit 1
+fi
+
 # 6. 折叠区统一使用 Base UI Collapsible（避免 Safari 原生 <details> 双箭头）
 if grep -rnE '<details\b' src/; then
   echo 'Use Collapsible from @/components/ui/collapsible instead of raw <details>' >&2

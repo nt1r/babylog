@@ -25,7 +25,8 @@
 - 抽屉关闭动画期间保持当前意图稳定，由下次打开动作写入新意图，避免标题与表单区在滑出瞬间闪烁；表单初始化 `useEffect` 仅依赖 `[open, entityId]`（其余默认值通过 `useRef` 读取），避免后台 Query 刷新冲掉未保存编辑，且校验与提交仅覆盖当前激活状态下可见的字段。
 - 全局浮层锁定态须绑定当前活跃槽位归属（解锁仅对持有锁的浮层生效）；持有锁的异步抽屉在组件卸载与切娃异常路径均须释放锁并收口残留界面。
 - 由可关闭浮层/抽屉（特别是移动端渲染为 `<Drawer>` 的 `Sidebar`，以及 `DropdownMenu` / `Popover`）触发的弹窗或抽屉，须提升挂载到 `AppShell` 等常驻根节点并由 Zustand 驱动显隐，避免触发容器退场卸载子树时连带销毁刚打开的浮层（`Sidebar` 内直接挂载已由 `scripts/lint-guardrails.sh` 自动拦截）。
-- React 19 Ref 与状态派生：最新回调或快照 Ref 统一在 `useLayoutEffect` 中同步，跨渲染稳定的惰性单例用 `useState(() => ...)` 初始化；可由主列表或会话数组推导的次级状态（如最近提交项、交替建议）直接派生，保持 `setState` updater 纯净、不在 updater 内触发其他 `setState`。
+- 懒挂载或按需挂载的 Base UI `Drawer` / `Dialog` 须以 `open={false}` 首帧提交再经同步 `useLayoutEffect` 翻转为 `true`（Base UI `useTransitionStatus` 默认 `animateInitialOpen = false`，首帧即 `open={true}` 会跳过 `starting` 进场动画），并处理懒加载 chunk 到达前已取消关闭时的卸载兜底。
+- React 19 Ref、状态派生与记忆化：最新回调或快照 Ref 统一在 `useLayoutEffect` 中同步，渲染期（含 `useMemo`）不读取可变 `ref.current`；跨渲染稳定的惰性单例用 `useState(() => ...)` 初始化；可由主列表或会话数组推导的次级状态（如最近提交项、交替建议）直接派生，保持 `setState` updater 纯净、不在 updater 内触发其他 `setState`；为子组件加 `React.memo` 时须核对直接调用方不传入内联 JSX 或非稳定回调。
 
 ### 表单受控、步进单调性与智能默认值
 - 数字与小数输入框一律以 `string` 受控，仅在点击步进或提交时解析与校验，保证退格删空重输流畅。

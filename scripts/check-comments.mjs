@@ -20,7 +20,8 @@ const repoRoot = process.cwd();
 const CJK_RE = /[\u4e00-\u9fff]/;
 const ENGLISH_WORD_RE = /[A-Za-z]{3,}/;
 const ENGLISH_BANNER_RE = /^[=\-*#]{3,}.*[A-Za-z]{2,}/;
-const PROCESS_TENSE_RE = /(?:重构后|改造后|拆分后|第\s*[0-9一二三四五六七八九十]+\s*期)/;
+const PROCESS_TENSE_RE =
+  /(?:重构后|改造后|拆分后|替代原先|替代旧(?:版|逻辑|实现)|第\s*[0-9一二三四五六七八九十]+\s*期)/;
 const TOOL_DIRECTIVE_RE = /^(?:biome-ignore|@ts-|eslint-)/;
 const TS_EXPORT_DECL_RE =
   /^export\s+(?:default\s+)?(?:abstract\s+)?(?:async\s+)?(?:function|const|type|interface|class|enum)\b/;
@@ -351,6 +352,8 @@ function runSelfTest() {
       'export default function Foo() {}',
       '/** 重构后的旧注释残留。 */',
       'export const bar = 1;',
+      '/** 替代原先的旧实现。 */',
+      'export const baz = 2;',
     ].join('\n'),
     failErrors,
   );
