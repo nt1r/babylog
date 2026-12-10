@@ -152,13 +152,14 @@ if (bad.length > 0) {
 # 7. 前端业务模块未使用导出（死导出）检查
 node scripts/check-unused-exports.mjs
 
-# 8. OpenSpec 主规格与活动变更严格校验 + 集成测试 Spec 引用与场景注释模板校验（含解析器自检）
+# 8. OpenSpec 主规格与活动变更严格校验 + 词法扫描器/集成测试 Spec 引用与场景注释模板校验（含解析器自检）
 if command -v openspec >/dev/null 2>&1; then
   openspec validate --all --strict
 elif [ "${CI:-}" = "true" ]; then
   echo 'openspec CLI is required in CI to validate OpenSpec specs' >&2
   exit 1
 fi
+node scripts/lib/go-lexer.mjs --self-test
 node scripts/check-spec-refs.mjs --self-test
 node scripts/check-spec-refs.mjs
 
