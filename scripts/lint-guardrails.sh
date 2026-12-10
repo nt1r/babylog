@@ -177,6 +177,10 @@ node scripts/audit-api-contract.mjs --strict
 # 9.3 临时免登录 UI 预览运行器解析逻辑自检
 node scripts/run-ui-preview.mjs --self-test
 
+# 9.4 OpenCodeReview 语义审查规则离线结构与防遮蔽校验（含解析器自检）
+node scripts/check-ocr-rules.mjs --self-test
+node scripts/check-ocr-rules.mjs
+
 # 10. Go 后端跨表直接访问门禁（使用 .Table("...") 须同行标注 `// cross-table:` 说明事务意图，防止静默越界或重复查库）
 if grep -rnE --include='*.go' --exclude='*_test.go' '\.Table\("' backend/internal/ | grep -v '// cross-table:'; then
   echo 'Cross-table GORM .Table("...") access requires an inline // cross-table: justification comment' >&2

@@ -9,6 +9,7 @@
 - **架构设计、模块命名、核对业务术语或既有架构权衡** → 先读 `GLOSSARY.md` 与 `docs/adr/`
 - **调整视觉样式、亮暗主题或分类色 Token** → 先读 `docs/design-system.md`
 - **验证前端纯 TS 逻辑、复杂交互链路或做免登录视觉自查（390px 移动 + 桌面亮暗态无头截屏）** → 先读 `docs/temp-verification.md`（常驻测试仅限后端 Go；前端临时验证统一放 `$TMPDIR`、可用 `pnpm verify:ts` 执行并在结束时清理）
+- **提交前可选 AI 语义自检（静态门禁之外的业务语义与语境级注释缺陷）** → 使用 `.agents/skills/open-code-review-delegate/SKILL.md`（规则单一事实来源：`.opencodereview/rule.json`）
 - **分支策略、Conventional Commits 格式、贡献流程与发版说明** → 先读 `CONTRIBUTING.md`
 - **查看可用脚本与依赖版本** → 以 `package.json`、`backend/go.mod` 与 `tsconfig.json` 为单一事实来源
 
@@ -49,7 +50,7 @@
 | **仅前端 `src/`** | `CODING_STANDARDS.md`（涉及视觉/配色增读 `docs/design-system.md`；需验证纯 TS 逻辑或免登录 UI 自查增读 `docs/temp-verification.md`） | `pnpm lint:web && pnpm lint:guardrails && pnpm check && pnpm build:web`（免跑 Go 静态检查与 Go 测试；增改路由时同步提交生成的 `src/routeTree.gen.ts`） |
 | **仅后端 `backend/`** | `CODING_STANDARDS.md`（新增或修改测试增读 `docs/testing-guide.md`） | `pnpm lint:go && pnpm lint:guardrails && pnpm test`（涉及并发、锁或事务补跑 `pnpm test:race`；免跑前端检查与构建） |
 | **跨端 / OpenSpec 契约变更** | `CODING_STANDARDS.md`、`docs/testing-guide.md`、`openspec/specs/` 对应规格（架构/术语查 `GLOSSARY.md` 与 `docs/adr/`） | `pnpm verify`（依次执行 `lint -> check -> test -> build:web`，`lint` 已内置 `openspec validate --all --strict` 与 `audit:api --strict`）；跨模块重构或涉及单二进制/发版行为补跑 `pnpm test:race && pnpm build` |
-| **仅文档 / 模板 / CI 配置** | 变更目标对应的规范文档（发版/流程见 `CONTRIBUTING.md`） | 纯 Markdown 文档/模板改动无需跑重型构建与测试；若触及 `openspec/`、`scripts/`、`.githooks/` 跑 `pnpm lint:guardrails`；若改 `.github/**/*.yml`、`.mjs` 或根 JSON/YAML 配置补跑 `pnpm lint:web`；若改 Go 检查脚本补跑 `pnpm lint:go` |
+| **仅文档 / 模板 / CI 配置** | 变更目标对应的规范文档（发版/流程见 `CONTRIBUTING.md`） | 纯 Markdown 文档/模板改动无需跑重型构建与测试；若触及 `openspec/`、`scripts/`、`.githooks/`、`.opencodereview/` 跑 `pnpm lint:guardrails`；若改 `.github/**/*.yml`、`.opencodereview/*.json`、`.mjs` 或根 JSON/YAML 配置补跑 `pnpm lint:web`；若改 Go 检查脚本补跑 `pnpm lint:go` |
 
 ## 执行与 PR 约定
 
