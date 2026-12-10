@@ -12,21 +12,50 @@ pnpm admin:init --password-file "$PASSWORD_FILE"
 pnpm dev
 ```
 
-常用校验命令：
+常用校验命令（按改动范围对应的最小充分自检与单端分流见 [AGENTS.md](./AGENTS.md)「任务分流矩阵」）：
 
-- `pnpm lint`：运行全仓静态检查、格式校验与工程门禁（详见 `package.json` 与 `scripts/lint-guardrails.sh`；`pnpm format` 可自动格式化前后端代码）
+- `pnpm format`：自动格式化前后端代码（有代码修改时先运行）
+- `pnpm lint`：运行全仓静态检查、格式校验与工程门禁（由 `lint:web`、`lint:guardrails`、`lint:go` 组成，详见 `package.json` 与 `scripts/lint-guardrails.sh`）
 - `pnpm check`：运行 TypeScript 类型检查（`tsc --noEmit`）
-- `pnpm test`：运行 Go 后端单元与集成测试（`CGO_ENABLED=0 go test`）
+- `pnpm test`：运行 Go 后端单元与集成测试（`CGO_ENABLED=0 go test`；并发/事务改动可补跑 `pnpm test:race`）
+- `pnpm verify`：按快失败顺序执行跨端完整校验（`lint -> check -> test -> build:web`）
 - `pnpm build`：构建前端生产产物并打包单二进制 `bin/babylog`
+- `pnpm hooks:install`：可选启用 `.githooks/pre-commit`，按暂存区改动范围自动触发对应静态检查
+
+> 仅修改纯 Markdown 文档或纯 Markdown 模板时，无需执行重型构建与测试；若触及 `openspec/`、`scripts/`、`.githooks/` 或 `.github/**/*.yml`（CI 工作流与 YAML 模板），请按 [AGENTS.md](./AGENTS.md)「任务分流矩阵」执行对应静态检查。
 
 ## 分支与 PR 流程
 
-1. 默认日常开发分支为 `dev`，请从 `dev` 拉取特性或修复分支，并将 PR 提交到 `dev`（`main` 用于稳定发布）。
-2. 涉及系统行为、接口、认证或数据模型变更的功能，建议先按 `openspec/` 规范完成变更提案（`proposal.md`、`specs/`、`design.md`、`test-plan.md`、`tasks.md`）再实施代码。
+### 1. 分支策略与方案对齐
+
+1. 默认日常开发分支为 `dev`，请从 `dev` 拉取特性或修复分支并将 PR 提交到 `dev`（`main` 用于稳定发布）。分支命名推荐使用变更类型前缀：`feat/`、`fix/`、`docs/`、`refactor/`、`perf/`、`test/`、`chore/`、`ci/`。
+2. 非平凡改动（新功能、架构重构、接口或数据模型变更）开工前先与维护者对齐方向；涉及系统对外行为、接口、认证或数据模型变更时，按 `openspec/` 流程完成变更提案（`proposal.md`、`specs/`、`design.md`、`test-plan.md`、`tasks.md`）再实施代码。
 3. 遵循 [AGENTS.md](./AGENTS.md) 中的测试与验证约束：
    - 纳入 Git 的自动化测试仅限后端单元测试与集成测试；
    - 临时验证程序、日志、截图放在系统临时目录，不写入仓库。
-4. PR 描述请填写变更说明及实际执行的验证命令与结果。
+
+### 2. 提交格式（Conventional Commits）
+
+提交信息遵循 [Conventional Commits 1.0.0](https://www.conventionalcommits.org/zh-hans/v1.0.0/) 规范：
+
+```text
+<type>[可选 scope]: <description>
+
+[可选正文]
+
+[可选脚注，如 BREAKING CHANGE: ... 或 Assisted-by: ...]
+```
+
+- **类型（`type`）**：`feat`（新功能）、`fix`（缺陷修复）、`refactor`（重构）、`perf`（性能优化）、`docs`（文档）、`test`（测试）、`style`（格式调整）、`build`（构建/依赖）、`ci`（CI 配置与脚本）、`chore`（杂项维护）、`revert`（回退）。
+- **作用域（`scope`，可省略）**：推荐使用 BabyLog 模块词表：`web`、`ui`、`backend`、`auth`、`baby`、`records`、`dashboard`、`vaccines`、`export`、`openspec`、`test`、`ci`、`release`、`docs`、`deps`、`deps-dev`、`governance`、`review`。
+- **破坏性变更**：在 `type` 或 `scope` 后追加 `!`（如 `feat!:`），或在脚注使用 `BREAKING CHANGE: <说明>`。
+- **PR 标题与提交一致**：`dev` 分支采用 Squash merge，PR 标题将作为最终提交信息，请同步遵循上述格式。
+- **AI 辅助披露**：提交中较大部分由 AI 生成时，在 commit message 末尾追加 `Assisted-by: <智能体名称>` trailer（如 `Assisted-by: Antigravity`、`Assisted-by: Claude Code`），不以 `Co-authored-by:` 替代。
+
+### 3. PR 正文与注释职责分离
+
+- **三方职责清晰分离**：修改历史归 commit message，修复原因与修复前后行为对比归 PR 正文（变更说明 / 解决方案），代码注释只写当前代码的非显然约束（反历史叙事判定法与正反例见 [CODING_STANDARDS.md](./CODING_STANDARDS.md)「中文注释规范」）。
+- **PR 正文口吻**：遵循 [AGENTS.md](./AGENTS.md)「执行与 PR 约定」，以变更者第一人称直接陈述改了什么、为什么改，面向数月后查阅代码与历史的维护者；不用对话腔（「如您所问」「现已修复完成」「请查看」）与汇报腔（「本 PR 完成了以下工作」），并如实记录实际执行的验证命令与观察结果（未验证部分明确说明）。
 
 ## 发版流程（维护者）
 
@@ -89,8 +118,9 @@ pnpm release 0.1.0
 
 ## AI / Agent 辅助贡献约定
 
-欢迎使用 AI 编码助手参与开发，但提交 PR 前请确保：
+欢迎使用 AI 编码助手参与开发；全仓 AI 协作规则以 [AGENTS.md](./AGENTS.md) 为单一事实来源，提交 PR 前请确保：
 
-- 遵守 [AGENTS.md](./AGENTS.md) 中的架构、shadcn / Base UI、安全与测试约束；
-- 改动聚焦于当前目标，不夹带无关重构或无意义格式变更；
-- 本地实际执行与本次变更相关的检查命令并确认通过。
+- **遵守外部讨论区边界**：禁止 AI 以自身身份直接在 GitHub Issue / PR 外部讨论区自主发表评论（讨论区属于人类；维护者需要对外发声时仅输出草稿由其审阅后操作）。以下两类合法自动化场景不属此限：① 经维护者明确指令与审阅后通过 `gh` 代为创建或更新 Issue / PR；② CI 确定性脚本（如格式校验引导评论）自动发出的通知。
+- **先对齐方向、聚焦目标**：非平凡改动开工前先通过 OpenSpec 提案或 Issue 讨论与维护者达成一致；改动聚焦于当前目标，不夹带无关重构或无意义格式变更。
+- **如实披露 AI 辅助**：提交中较大部分由 AI 生成时，按上文「提交格式」约定在 commit message 末尾追加 `Assisted-by: <智能体名称>` trailer（不以 `Co-authored-by:` 替代）。
+- **遵守规范并按分流自检**：遵循 [AGENTS.md](./AGENTS.md) 中的架构、安全、任务分流矩阵与 PR 第一人称口吻约定，以及 [CODING_STANDARDS.md](./CODING_STANDARDS.md) 的反历史叙事中文注释规范，本地实际运行对应检查命令并如实记录结果。

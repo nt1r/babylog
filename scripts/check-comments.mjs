@@ -1,14 +1,14 @@
 #!/usr/bin/env node
 /**
- * 零外部依赖的中文注释轻量静态门禁（仅拦截确定性格式违规，不以注释覆盖率或字数为指标）：
+ * 零外部依赖的中文注释轻量静态门禁（仅拦截确定性格式与变更叙事违规，不以注释覆盖率或字数为指标）：
  * 1. Go 生产代码（backend/cmd 与 backend/internal 非测试文件）：
  *    - 每个包具备规范中文 `// Package <name>` 包注释；
  *    - 顶层导出符号（导出函数、导出类型的导出方法、导出类型、单行导出 var/const）具备以符号名开头的中文 Go Doc；
- *    - 禁止英文分隔栏与非指令纯英文注释。
+ *    - 禁止英文分隔栏、非指令纯英文注释及确定性过程时态词/行首变更叙事前缀。
  * 2. Go 集成测试与 CLI 进程测试（backend/internal/integration/*_test.go 与 backend/cmd/babylog/cli_test.go）：
- *    - 禁止英文分隔栏与非指令纯英文注释（不强制普通辅助函数写 Go Doc，顶层场景注释模板由 check-spec-refs.mjs 校验）。
+ *    - 禁止英文分隔栏、非指令纯英文注释及确定性过程时态词/行首变更叙事前缀（不强制普通辅助函数写 Go Doc，顶层场景注释模板由 check-spec-refs.mjs 校验）。
  * 3. 前端业务代码与脚本（src/ 排除自动生成文件与 components/ui/，含 vite.config.ts 与 scripts/*.mjs）：
- *    - 禁止英文分隔栏与非指令纯英文注释；
+ *    - 禁止英文分隔栏、非指令纯英文注释及确定性过程时态词/行首变更叙事前缀；
  *    - 导出符号紧上方若编写说明注释须使用 JSDoc，避免误用 // 行注释（无注释的导出保持放行）。
  * 支持 `--self-test` 运行纯内存解析器边界自检（零磁盘 IO、防回归）。
  */
@@ -20,8 +20,10 @@ const repoRoot = process.cwd();
 const CJK_RE = /[\u4e00-\u9fff]/;
 const ENGLISH_WORD_RE = /[A-Za-z]{3,}/;
 const ENGLISH_BANNER_RE = /^[=\-*#]{3,}.*[A-Za-z]{2,}/;
+// 仅收录零歧义的变更叙事词；故意排除「本次提交」（前端表单提交语义）及宽泛词（如单独的“回归”“旧版”），避免误伤静态业务约束。
 const PROCESS_TENSE_RE =
-  /(?:重构后|改造后|拆分后|替代原先|替代旧(?:版|逻辑|实现)|第\s*[0-9一二三四五六七八九十]+\s*期)/;
+  /(?:重构后|改造后|拆分后|迁移后|替代原先|替代旧(?:版|逻辑|实现)|第\s*[0-9一二三四五六七八九十]+\s*期|本\s*[Pp][Rr]\b|本次(?:修复|重构|改造|改动|变更))/;
+const NARRATIVE_PREFIX_RE = /^(?:[-*•]\s*|\d+[.)、]\s*)?(?:回归|修复说明|历史变更|旧实现|热修复|临时修复)[：:]/;
 const TOOL_DIRECTIVE_RE = /^(?:biome-ignore|@ts-|eslint-)/;
 const TS_EXPORT_DECL_RE =
   /^export\s+(?:default\s+)?(?:abstract\s+)?(?:async\s+)?(?:function|const|type|interface|class|enum)\b/;
@@ -60,30 +62,46 @@ function isAllowedNonCjkComment(commentText) {
   return !ENGLISH_WORD_RE.test(commentText.trim());
 }
 
+/** 校验单行自然语言注释正文，拦截确定性变更叙事前缀与过程时态词。 */
+function checkNarrativeCommentLine(rel, lineNo, commentText, errors) {
+  const prefixMatch = commentText.match(NARRATIVE_PREFIX_RE);
+  if (prefixMatch) {
+    errors.push(`${rel}:${lineNo} - 注释请只描述当前静态事实，避免使用变更叙事前缀（命中 "${prefixMatch[0]}"）`);
+    return;
+  }
+  const tenseMatch = commentText.match(PROCESS_TENSE_RE);
+  if (tenseMatch) {
+    errors.push(`${rel}:${lineNo} - 注释请使用静态事实描述，避免残留过程时态或变更叙事词（命中 "${tenseMatch[0]}"）`);
+  }
+}
+
 /**
  * 校验连续单行 // 注释块与独立块注释：
  * - 英文分隔栏（如 `// === UI ===`）逐行拦截；
  * - 非指令注释按连续块整体判断是否含中文，避免多行中文注释中的单行代码/枚举示例误报；
- * - 拦截高置信度过程时态词，确保注释保持静态事实描述。
+ * - 按行拦截高置信度变更叙事前缀与过程时态词，确保行注释与多行块注释均保持静态事实描述。
  */
 function checkCommentBlocks(rel, classified, errors) {
   for (let i = 0; i < classified.length; i++) {
     const cur = classified[i];
     if (cur.kind === 'block_comment' && cur.blockBody) {
-      const innerLines = cur.blockBody
-        .replace(/^\/\*\*?/, '')
-        .replace(/\*\/$/, '')
+      const innerEntries = cur.blockBody
+        .replace(/^\s*\/\*\*?/, '')
+        .replace(/\*\/[\s\S]*$/, '')
         .split(/\r?\n/)
-        .map((l) => l.replace(/^\s*\*?\s*/, '').trim())
-        .filter(Boolean);
-      const prose = innerLines.filter((l) => !isAllowedNonCjkComment(l));
+        .map((l, idx) => ({
+          lineNo: cur.lineNo + idx,
+          text: l.replace(/^\s*\*?\s*/, '').trim(),
+        }))
+        .filter((entry) => entry.text.length > 0);
+      const prose = innerEntries.filter((entry) => !isAllowedNonCjkComment(entry.text)).map((entry) => entry.text);
       if (prose.length > 0 && !CJK_RE.test(prose.join(' '))) {
         errors.push(`${rel}:${cur.lineNo} - 检测到纯英文块注释，请统一使用中文说明意图`);
       }
-      const naturalLines = innerLines.filter((l) => !isDirectiveOrUrlComment(l));
-      const tenseMatch = naturalLines.join(' ').match(PROCESS_TENSE_RE);
-      if (tenseMatch) {
-        errors.push(`${rel}:${cur.lineNo} - 注释请使用静态事实描述，避免残留过程时态词（命中 "${tenseMatch[0]}"）`);
+      for (const entry of innerEntries) {
+        if (!isDirectiveOrUrlComment(entry.text)) {
+          checkNarrativeCommentLine(rel, entry.lineNo, entry.text, errors);
+        }
       }
       continue;
     }
@@ -103,12 +121,7 @@ function checkCommentBlocks(rel, classified, errors) {
         continue;
       }
       if (!isDirectiveOrUrlComment(commentText)) {
-        const tenseMatch = commentText.match(PROCESS_TENSE_RE);
-        if (tenseMatch) {
-          errors.push(
-            `${rel}:${classified[k].lineNo} - 注释请使用静态事实描述，避免残留过程时态词（命中 "${tenseMatch[0]}"）`,
-          );
-        }
+        checkNarrativeCommentLine(rel, classified[k].lineNo, commentText, errors);
       }
       if (!isAllowedNonCjkComment(commentText)) {
         proseTexts.push(commentText);
@@ -321,7 +334,23 @@ function runSelfTest() {
   );
   inspectTsContent(
     'src/ok.ts',
-    ['const tpl = `', '/* unclosed', 'export const Fake = 1;', '`;', 'export const real = tpl;'].join('\n'),
+    [
+      '/** 兼容旧版 Node.js scrypt 哈希参数，防止边界回归并展示本次提交将落库的记录条数。 */',
+      'export const compatOk = true;',
+      '// 同步防重入锁：防止高频连点触发重复请求，避免回归问题。',
+      '// 本 PRAGMA 配置开启 SQLite WAL 模式。',
+      'function withIndentedDirective() {',
+      '  /* @ts-ignore',
+      '   * @type {string}',
+      '   */',
+      '  return 1;',
+      '}',
+      'const tpl = `',
+      '/* unclosed',
+      'export const Fake = 1;',
+      '`;',
+      'export const real = tpl;',
+    ].join('\n'),
     passErrors,
   );
   if (passErrors.length > 0) {
@@ -335,13 +364,31 @@ function runSelfTest() {
   inspectGoContent(
     'demo/bad.go',
     'demo',
-    ['// Package demo 验证违规拦截。', 'package demo', '', '// === UI ===', 'func MissingDoc() {}'].join('\n'),
+    [
+      '// Package demo 验证违规拦截。',
+      'package demo',
+      '',
+      '// === UI ===',
+      '// 回归：空输入曾导致崩溃。',
+      '// - 临时修复: 跳过空值校验。',
+      '',
+      'func MissingDoc() {}',
+    ].join('\n'),
     failPkgStats,
     failErrors,
   );
   inspectGoIntegrationTestContent(
     'integration/bad_test.go',
-    ['package integration_test', '', '// verify login response', 'func TestDemo() {}'].join('\n'),
+    [
+      'package integration_test',
+      '',
+      '/*',
+      ' * 测试场景：验证登录。',
+      ' * 1. 回归：旧逻辑未清理过期 Cookie。',
+      ' */',
+      '// verify login response',
+      'func TestDemo() {}',
+    ].join('\n'),
     failErrors,
   );
   inspectTsContent(
@@ -354,18 +401,46 @@ function runSelfTest() {
       'export const bar = 1;',
       '/** 替代原先的旧实现。 */',
       'export const baz = 2;',
+      '/**',
+      ' * 正常说明首行。',
+      ' * 回归：提交中点击遮罩会误关抽屉。',
+      ' */',
+      'export const drawer = 3;',
+      '// 本次修复顺手清理脏状态。',
+      '// 迁移后统一读取新字段。',
+      '// 详情见本 PR 说明。',
+      '// 详情见本 pr 说明。',
+      'function indentedBlockBad() {',
+      '  /* 回归：缩进多行块注释首行也要拦截。',
+      '   * 第二行正常说明。',
+      '   */',
+      '  return 1;',
+      '}',
+      'const helper = 4;',
     ].join('\n'),
     failErrors,
   );
   const joined = failErrors.join('\n');
-  if (
-    !joined.includes('英文分隔栏') ||
-    !joined.includes('MissingDoc') ||
-    !joined.includes('纯英文行注释') ||
-    !joined.includes('JSDoc') ||
-    !joined.includes('过程时态词')
-  ) {
-    console.error('check-comments --self-test 负向边界用例漏检：', failErrors);
+  const expectedAssertions = [
+    '英文分隔栏',
+    'MissingDoc',
+    '纯英文行注释',
+    'JSDoc',
+    '命中 "重构后"',
+    '命中 "替代原先"',
+    '命中 "本次修复"',
+    '命中 "迁移后"',
+    '命中 "本 PR"',
+    '命中 "本 pr"',
+    'demo/bad.go:5 - 注释请只描述当前静态事实，避免使用变更叙事前缀（命中 "回归："）',
+    'demo/bad.go:6 - 注释请只描述当前静态事实，避免使用变更叙事前缀（命中 "- 临时修复:"）',
+    'integration/bad_test.go:5 - 注释请只描述当前静态事实，避免使用变更叙事前缀（命中 "1. 回归："）',
+    'src/bad.ts:10 - 注释请只描述当前静态事实，避免使用变更叙事前缀（命中 "回归："）',
+    'src/bad.ts:18 - 注释请只描述当前静态事实，避免使用变更叙事前缀（命中 "回归："）',
+  ];
+  const missingAssertions = expectedAssertions.filter((needle) => !joined.includes(needle));
+  if (missingAssertions.length > 0) {
+    console.error('check-comments --self-test 负向边界用例漏检：', { missingAssertions, failErrors });
     process.exit(1);
   }
 }
