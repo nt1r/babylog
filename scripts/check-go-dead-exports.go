@@ -72,9 +72,9 @@ type brokenDocLink struct {
 }
 
 type scanResult struct {
-	deadExports     []exportedDecl
-	internalOnly    []exportedDecl
-	brokenDocLinks  []brokenDocLink
+	deadExports    []exportedDecl
+	internalOnly   []exportedDecl
+	brokenDocLinks []brokenDocLink
 }
 
 func receiverTypeName(expr ast.Expr) string {

@@ -28,8 +28,8 @@ fi
 # 始终执行轻量静态工程门禁（含防误提交与 OpenSpec 校验）
 pnpm lint:guardrails
 
-# 仅在 Biome 覆盖的前端、脚本、工作流与根 JSON/YAML 配置改动时跑 Biome 检查
-if printf '%s\n' "$staged" | grep -qE '^(src/|scripts/.*\.mjs$|\.github/.*\.ya?ml$|[^/]+\.(json|ya?ml)$|vite\.config\.)'; then
+# 仅在 Biome 覆盖的前端、脚本、工作流、OCR 规则与根 JSON/YAML 配置改动时跑 Biome 检查
+if printf '%s\n' "$staged" | grep -qE '^(src/|scripts/.*\.mjs$|\.github/.*\.ya?ml$|\.opencodereview/.*\.json$|[^/]+\.(json|ya?ml)$|vite\.config\.)'; then
   pnpm lint:web
 fi
 

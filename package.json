@@ -27,7 +27,7 @@
     "lint:web": "biome check --error-on-warnings .",
     "lint:guardrails": "sh ./scripts/lint-guardrails.sh",
     "lint:go": "sh ./scripts/lint-go.sh",
-    "format": "biome check --write . && (cd backend && gofmt -w .)",
+    "format": "biome check --write . && gofmt -w backend scripts/check-go-dead-exports.go",
     "check": "tsc --noEmit",
     "audit:api": "node scripts/audit-api-contract.mjs",
     "verify": "pnpm lint && pnpm check && pnpm test && pnpm build:web",

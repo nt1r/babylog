@@ -5,12 +5,14 @@
  *    - 每个包具备规范中文 `// Package <name>` 包注释；
  *    - 顶层导出符号（导出函数、导出类型的导出方法、导出类型、单行导出 var/const）具备以符号名开头的中文 Go Doc；
  *    - 禁止英文分隔栏、非指令纯英文注释及确定性过程时态词/行首变更叙事前缀。
- * 2. Go 集成测试与 CLI 进程测试（backend/internal/integration/*_test.go 与 backend/cmd/babylog/cli_test.go）：
- *    - 禁止英文分隔栏、非指令纯英文注释及确定性过程时态词/行首变更叙事前缀（不强制普通辅助函数写 Go Doc，顶层场景注释模板由 check-spec-refs.mjs 校验）。
- * 3. 前端业务代码与脚本（src/ 排除自动生成文件与 components/ui/，含 vite.config.ts 与 scripts/*.mjs）：
+ * 2. 全部 Go 测试与 Go 工具脚本（backend 下所有 *_test.go 与 scripts/*.go）：
+ *    - 禁止英文分隔栏、非指令纯英文注释及确定性过程时态词/行首变更叙事前缀（不强制单测与脚本写 Go Doc，集成测试顶层场景模板由 check-spec-refs.mjs 校验）。
+ * 3. 前端业务代码与 Node 脚本（src/ 排除自动生成文件与 components/ui/，含 vite.config.ts 与 scripts/*.mjs）：
  *    - 禁止英文分隔栏、非指令纯英文注释及确定性过程时态词/行首变更叙事前缀；
  *    - 导出符号紧上方若编写说明注释须使用 JSDoc，避免误用 // 行注释（无注释的导出保持放行）。
- * 支持 `--self-test` 运行纯内存解析器边界自检（零磁盘 IO、防回归）。
+ * 4. Shell 脚本与 Git Hooks（scripts/*.sh 与 .githooks/*）：
+ *    - 按连续 `#` 注释块校验（跳过 shebang 与 `shellcheck` 指令），禁止英文分隔栏、非指令纯英文注释及确定性过程时态词/行首变更叙事前缀。
+ * 支持 `--self-test` 运行纯内存解析器边界自检（零磁盘 IO、防回归）；遇到未知命令行选项立即非零退出。
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -94,8 +96,9 @@ function checkCommentBlocks(rel, classified, errors) {
           text: l.replace(/^\s*\*?\s*/, '').trim(),
         }))
         .filter((entry) => entry.text.length > 0);
-      const prose = innerEntries.filter((entry) => !isAllowedNonCjkComment(entry.text)).map((entry) => entry.text);
-      if (prose.length > 0 && !CJK_RE.test(prose.join(' '))) {
+      const hasEnglishProse = innerEntries.some((entry) => !isAllowedNonCjkComment(entry.text));
+      const hasCjkProse = innerEntries.some((entry) => !isDirectiveOrUrlComment(entry.text) && CJK_RE.test(entry.text));
+      if (hasEnglishProse && !hasCjkProse) {
         errors.push(`${rel}:${cur.lineNo} - 检测到纯英文块注释，请统一使用中文说明意图`);
       }
       for (const entry of innerEntries) {
@@ -112,8 +115,8 @@ function checkCommentBlocks(rel, classified, errors) {
     while (end + 1 < classified.length && classified[end + 1].kind === 'line_comment') {
       end++;
     }
-    /** @type {string[]} */
-    const proseTexts = [];
+    let hasEnglishProse = false;
+    let hasCjkProse = false;
     for (let k = i; k <= end; k++) {
       const commentText = classified[k].raw.trim().slice(2).trim();
       if (ENGLISH_BANNER_RE.test(commentText) && !CJK_RE.test(commentText)) {
@@ -122,12 +125,13 @@ function checkCommentBlocks(rel, classified, errors) {
       }
       if (!isDirectiveOrUrlComment(commentText)) {
         checkNarrativeCommentLine(rel, classified[k].lineNo, commentText, errors);
+        if (CJK_RE.test(commentText)) hasCjkProse = true;
       }
       if (!isAllowedNonCjkComment(commentText)) {
-        proseTexts.push(commentText);
+        hasEnglishProse = true;
       }
     }
-    if (proseTexts.length > 0 && !CJK_RE.test(proseTexts.join(' '))) {
+    if (hasEnglishProse && !hasCjkProse) {
       errors.push(`${rel}:${cur.lineNo} - 检测到纯英文行注释，请统一使用中文说明意图`);
     }
     i = end;
@@ -189,6 +193,7 @@ function inspectGoContent(rel, dir, content, pkgStats, errors) {
     }
 
     // 2. 顶层导出符号 Go Doc 校验（严格匹配列 0，避免误伤函数内局部大写常量/类型；支持泛型接收者）
+    /** @type {string | null} */
     let exportedSym = null;
     const methodMatch = raw.match(/^func\s+\(\s*(?:\w+\s+)?\*?([A-Z]\w*)(?:\[[^\]]+\])?\s*\)\s+([A-Z]\w*)\b/);
     if (methodMatch) {
@@ -263,24 +268,92 @@ function checkGoProd(errors) {
   return goFiles.length;
 }
 
-/** 校验单个 Go 集成测试文件的中文注释纯度（拦截纯英文注释与英文分隔栏）。 */
-function inspectGoIntegrationTestContent(rel, content, errors) {
+/** 校验单个 Go 测试或 Go 脚本文件的中文注释纯度（拦截纯英文注释、英文分隔栏与确定性变更叙事）。 */
+function inspectGoNonProdContent(rel, content, errors) {
   const classified = classifyLines(content, { supportSingleQuoteString: false });
   checkCommentBlocks(rel, classified, errors);
 }
 
-/** 检查 Go 集成测试与 CLI 进程测试的中文注释规范，返回扫描文件数。 */
-function checkGoIntegrationTests(errors) {
+/** 检查全部 Go 测试（含单测、store_test、集成测试与 CLI 测试）与 scripts/*.go，返回扫描文件数。 */
+function checkGoTestsAndScripts(errors) {
   const files = [
-    ...walkFiles(path.join(repoRoot, 'backend', 'internal', 'integration'), (f) => f.endsWith('_test.go')),
-    path.join(repoRoot, 'backend', 'cmd', 'babylog', 'cli_test.go'),
-  ].filter((f) => fs.existsSync(f));
+    ...walkFiles(path.join(repoRoot, 'backend'), (f) => f.endsWith('_test.go')),
+    ...walkFiles(path.join(repoRoot, 'scripts'), (f) => f.endsWith('.go')),
+  ];
 
   for (const full of files) {
     const rel = path.relative(repoRoot, full);
-    inspectGoIntegrationTestContent(rel, fs.readFileSync(full, 'utf8'), errors);
+    inspectGoNonProdContent(rel, fs.readFileSync(full, 'utf8'), errors);
   }
   return files.length;
+}
+
+/** 校验单个 Shell 脚本或 Git Hook 的连续 `#` 注释块（跳过 shebang 与工具指令）。 */
+function inspectShellContent(rel, content, errors) {
+  const lines = content.split(/\r?\n/);
+  for (let i = 0; i < lines.length; i++) {
+    const trimmed = lines[i].trim();
+    if (!trimmed.startsWith('#') || trimmed.startsWith('#!')) continue;
+
+    let end = i;
+    while (end + 1 < lines.length) {
+      const next = lines[end + 1].trim();
+      if (!next.startsWith('#') || next.startsWith('#!')) break;
+      end++;
+    }
+
+    let hasEnglishProse = false;
+    let hasCjkProse = false;
+    for (let k = i; k <= end; k++) {
+      const commentText = lines[k].trim().replace(/^#\s*/, '').trim();
+      if (!commentText) continue;
+      if (ENGLISH_BANNER_RE.test(commentText) && !CJK_RE.test(commentText)) {
+        errors.push(`${rel}:${k + 1} - 禁止使用英文分隔栏注释，请改为中文`);
+        continue;
+      }
+      if (!isDirectiveOrUrlComment(commentText)) {
+        checkNarrativeCommentLine(rel, k + 1, commentText, errors);
+        if (CJK_RE.test(commentText)) hasCjkProse = true;
+      }
+      if (!isAllowedNonCjkComment(commentText)) {
+        hasEnglishProse = true;
+      }
+    }
+    if (hasEnglishProse && !hasCjkProse) {
+      errors.push(`${rel}:${i + 1} - 检测到纯英文行注释，请统一使用中文说明意图`);
+    }
+    i = end;
+  }
+}
+
+/** 检查 Shell 脚本与 Git Hooks 的中文注释规范，返回扫描文件数。 */
+function checkShellScripts(errors) {
+  const files = [
+    ...walkFiles(path.join(repoRoot, 'scripts'), (f) => f.endsWith('.sh')),
+    ...walkFiles(path.join(repoRoot, '.githooks'), () => true),
+  ];
+
+  for (const full of files) {
+    const rel = path.relative(repoRoot, full);
+    inspectShellContent(rel, fs.readFileSync(full, 'utf8'), errors);
+  }
+  return files.length;
+}
+
+/**
+ * 解析并校验命令行参数：仅支持可选 `--self-test`，拒绝未知选项或位置参数。
+ * @returns {{ ok: true, selfTest: boolean } | { ok: false, error: string }}
+ */
+function parseCliArgs(argv) {
+  let selfTest = false;
+  for (const arg of argv) {
+    if (arg === '--self-test') {
+      selfTest = true;
+    } else {
+      return { ok: false, error: `不支持的命令行参数 "${arg}"（仅支持 --self-test）` };
+    }
+  }
+  return { ok: true, selfTest };
 }
 
 /** 检查前端业务代码与 Node 脚本，返回扫描文件数。 */
@@ -353,8 +426,25 @@ function runSelfTest() {
     ].join('\n'),
     passErrors,
   );
+  inspectShellContent(
+    'scripts/ok.sh',
+    [
+      '#!/bin/sh',
+      '# 顶部中文用途说明：',
+      '#   pnpm release 0.1.0 --dry-run',
+      '# shellcheck disable=SC2086',
+      'echo "ok"',
+    ].join('\n'),
+    passErrors,
+  );
   if (passErrors.length > 0) {
     console.error('check-comments --self-test 正向边界用例出现误报：', passErrors);
+    process.exit(1);
+  }
+
+  const badCli = parseCliArgs(['--selftest']);
+  if (badCli.ok || !badCli.error.includes('不支持的命令行参数')) {
+    console.error('check-comments --self-test 未拦截未知 CLI 参数：', badCli);
     process.exit(1);
   }
 
@@ -377,7 +467,7 @@ function runSelfTest() {
     failPkgStats,
     failErrors,
   );
-  inspectGoIntegrationTestContent(
+  inspectGoNonProdContent(
     'integration/bad_test.go',
     [
       'package integration_test',
@@ -388,6 +478,19 @@ function runSelfTest() {
       ' */',
       '// verify login response',
       'func TestDemo() {}',
+    ].join('\n'),
+    failErrors,
+  );
+  inspectShellContent(
+    'scripts/bad.sh',
+    [
+      '#!/bin/sh',
+      '# === Setup ===',
+      '',
+      '# pure english shell comment',
+      '',
+      '# 回归：旧脚本未清理临时目录。',
+      'echo "bad"',
     ].join('\n'),
     failErrors,
   );
@@ -435,6 +538,9 @@ function runSelfTest() {
     'demo/bad.go:5 - 注释请只描述当前静态事实，避免使用变更叙事前缀（命中 "回归："）',
     'demo/bad.go:6 - 注释请只描述当前静态事实，避免使用变更叙事前缀（命中 "- 临时修复:"）',
     'integration/bad_test.go:5 - 注释请只描述当前静态事实，避免使用变更叙事前缀（命中 "1. 回归："）',
+    'scripts/bad.sh:2 - 禁止使用英文分隔栏注释，请改为中文',
+    'scripts/bad.sh:4 - 检测到纯英文行注释，请统一使用中文说明意图',
+    'scripts/bad.sh:6 - 注释请只描述当前静态事实，避免使用变更叙事前缀（命中 "回归："）',
     'src/bad.ts:10 - 注释请只描述当前静态事实，避免使用变更叙事前缀（命中 "回归："）',
     'src/bad.ts:18 - 注释请只描述当前静态事实，避免使用变更叙事前缀（命中 "回归："）',
   ];
@@ -445,7 +551,13 @@ function runSelfTest() {
   }
 }
 
-if (process.argv.includes('--self-test')) {
+const cli = parseCliArgs(process.argv.slice(2));
+if (!cli.ok) {
+  console.error(`中文注释门禁参数错误：${cli.error}`);
+  process.exit(1);
+}
+
+if (cli.selfTest) {
   runSelfTest();
   process.exit(0);
 }
@@ -453,12 +565,13 @@ if (process.argv.includes('--self-test')) {
 /** @type {string[]} */
 const errors = [];
 const goFileCount = checkGoProd(errors);
-const goIntTestCount = checkGoIntegrationTests(errors);
+const goTestAndScriptCount = checkGoTestsAndScripts(errors);
 const tsFileCount = checkTsAndScripts(errors);
+const shellFileCount = checkShellScripts(errors);
 
-if (goFileCount === 0 || goIntTestCount === 0 || tsFileCount === 0) {
+if (goFileCount === 0 || goTestAndScriptCount === 0 || tsFileCount === 0 || shellFileCount === 0) {
   console.error(
-    `中文注释门禁异常：扫描到的目标文件为空（Go=${goFileCount}, GoIntTests=${goIntTestCount}, TS/JS=${tsFileCount}），请检查目录路径`,
+    `中文注释门禁异常：扫描到的目标文件为空（Go=${goFileCount}, GoTests+Scripts=${goTestAndScriptCount}, TS/JS=${tsFileCount}, Shell=${shellFileCount}），请检查目录路径`,
   );
   process.exit(1);
 }
@@ -472,5 +585,5 @@ if (errors.length > 0) {
 }
 
 console.log(
-  `check-comments: ok (${goFileCount} Go / ${goIntTestCount} Go integration tests / ${tsFileCount} TS+JS files)`,
+  `check-comments: ok (${goFileCount} Go / ${goTestAndScriptCount} Go tests+scripts / ${tsFileCount} TS+JS / ${shellFileCount} Shell files)`,
 );

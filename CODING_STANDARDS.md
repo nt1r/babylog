@@ -85,4 +85,4 @@
 - 确认任何未消费字段或接口前，先运行 `pnpm audit:api` 并结合全仓页面、导航、抽屉、`src/lib/http.ts`（全局错误码分流单一事实来源）与 `openspec/specs/` 核对，确保不破坏既有契约或引发回归。
 - 迁移路由前缀、删改接口或重命名中间件后，用 `rg` 全仓检索旧路径与旧符号名，同步清理 handler 注释、测试描述与 `openspec/specs/` 文案。
 - 保持模块边界清晰，避免跨业务模块横向耦合引用（前端未引用死导出已由 `pnpm lint` 自动门禁拦截）。
-- 新增或修改 `scripts/` 静态正则/词法门禁时，须在对应 `--self-test` 中同时覆盖词边界正向防误报用例与缩进/多行结构负向用例；文档中新增的本地 CLI 命令须确认经 `package.json` 脚本或 `pnpm exec` 可直接执行，不假设 `devDependencies` 位于全局 `PATH`。
+- 新增或修改 `scripts/` 静态正则/词法/配置门禁时，须在对应 `--self-test` 中同时覆盖词边界正向防误报用例与缩进/多行/边界负向用例，并在 CLI 参数解析中拒绝未知 `--flag`（返回非零退出码，不得静默回退默认路径）；文档中新增的本地 CLI 命令须确认经 `package.json` 脚本或 `pnpm exec` 可直接执行，不假设 `devDependencies` 位于全局 `PATH`。

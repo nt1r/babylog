@@ -22,7 +22,7 @@ pnpm dev
 - `pnpm build`：构建前端生产产物并打包单二进制 `bin/babylog`
 - `pnpm hooks:install`：可选启用 `.githooks/pre-commit`，按暂存区改动范围自动触发对应静态检查
 
-> 仅修改纯 Markdown 文档或纯 Markdown 模板时，无需执行重型构建与测试；若触及 `openspec/`、`scripts/`、`.githooks/` 或 `.github/**/*.yml`（CI 工作流与 YAML 模板），请按 [AGENTS.md](./AGENTS.md)「任务分流矩阵」执行对应静态检查。
+> 仅修改纯 Markdown 文档或纯 Markdown 模板时，无需执行重型构建与测试；若涉及脚本、钩子、规格或配置文件改动，请统一按 [AGENTS.md](./AGENTS.md)「任务分流矩阵」执行对应静态检查。
 
 ## 分支与 PR 流程
 
@@ -124,3 +124,4 @@ pnpm release 0.1.0
 - **先对齐方向、聚焦目标**：非平凡改动开工前先通过 OpenSpec 提案或 Issue 讨论与维护者达成一致；改动聚焦于当前目标，不夹带无关重构或无意义格式变更。
 - **如实披露 AI 辅助**：提交中较大部分由 AI 生成时，按上文「提交格式」约定在 commit message 末尾追加 `Assisted-by: <智能体名称>` trailer（不以 `Co-authored-by:` 替代）。
 - **遵守规范并按分流自检**：遵循 [AGENTS.md](./AGENTS.md) 中的架构、安全、任务分流矩阵与 PR 第一人称口吻约定，以及 [CODING_STANDARDS.md](./CODING_STANDARDS.md) 的反历史叙事中文注释规范，本地实际运行对应检查命令并如实记录结果。
+- **可选本地 AI 委托语义自检（推荐、不阻塞合并）**：提交 PR 前可按 [.agents/skills/open-code-review-delegate/SKILL.md](./.agents/skills/open-code-review-delegate/SKILL.md) 对照 [.opencodereview/rule.json](./.opencodereview/rule.json) 做一次本地语义审查，补充覆盖 `pnpm lint` / `pnpm check` 之外的业务边界与语境级注释缺陷。该环节纯本地执行、零 CI LLM 费用且不阻塞合并；如需启用 `ocr` CLI 的规则合并与精准预览，可按需本地安装 `npm install -g @alibaba-group/open-code-review`（不写入 `package.json`），未安装时 AI 助手可直接读取 `.opencodereview/rule.json` 完成降级自检。
