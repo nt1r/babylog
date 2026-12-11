@@ -29,6 +29,7 @@ DEV_CHANGELOG_FILE=""
 MAIN_PKG_FILE=""
 MAIN_CHANGELOG_FILE=""
 NOTES_FILE=""
+PREP_PR_BODY_FILE=""
 
 usage() {
   cat <<'EOF'
@@ -73,7 +74,7 @@ restore_original_branch() {
 cleanup() {
   trap - EXIT HUP INT TERM
   restore_original_branch
-  rm -f "${DEV_PKG_FILE:-}" "${DEV_CHANGELOG_FILE:-}" "${MAIN_PKG_FILE:-}" "${MAIN_CHANGELOG_FILE:-}" "${NOTES_FILE:-}"
+  rm -f "${DEV_PKG_FILE:-}" "${DEV_CHANGELOG_FILE:-}" "${MAIN_PKG_FILE:-}" "${MAIN_CHANGELOG_FILE:-}" "${NOTES_FILE:-}" "${PREP_PR_BODY_FILE:-}"
 }
 
 trap cleanup EXIT
@@ -376,11 +377,22 @@ if [ "$NEED_PREPARE_PR" -eq 1 ]; then
     # 推送完成后立即切回原分支并清理本地临时分支，保持当前工作区还原
     restore_original_branch
 
+    PREP_PR_BODY_FILE=$(mktemp "${TMPDIR:-/tmp}/babylog-prep-pr-body-XXXXXX.md")
+    if [ "$NEED_PKG_BUMP" -eq 1 ] && [ "$NEED_CHANGELOG_CUT" -eq 1 ]; then
+      node "$META_HELPER" render-prep-pr-body --tag="$TAG" --date="$RELEASE_DATE" --bump-pkg --cut-changelog --out="$PREP_PR_BODY_FILE"
+    elif [ "$NEED_PKG_BUMP" -eq 1 ]; then
+      node "$META_HELPER" render-prep-pr-body --tag="$TAG" --date="$RELEASE_DATE" --bump-pkg --out="$PREP_PR_BODY_FILE"
+    elif [ "$NEED_CHANGELOG_CUT" -eq 1 ]; then
+      node "$META_HELPER" render-prep-pr-body --tag="$TAG" --date="$RELEASE_DATE" --cut-changelog --out="$PREP_PR_BODY_FILE"
+    else
+      node "$META_HELPER" render-prep-pr-body --tag="$TAG" --date="$RELEASE_DATE" --out="$PREP_PR_BODY_FILE"
+    fi
+
     PREP_PR_URL=$(gh pr create \
       --base dev \
       --head "$PREP_BRANCH" \
       --title "chore(release): prepare ${TAG}" \
-      --body "自动准备 ${TAG} 发版元数据（更新 \`package.json\` 版本号并整理 \`CHANGELOG.md\`）。")
+      --body-file "$PREP_PR_BODY_FILE")
     PREP_PR=$(gh pr view "$PREP_PR_URL" --json number --jq '.number')
     printf '==> 已创建版本准备 PR #%s: %s\n' "$PREP_PR" "$PREP_PR_URL"
   fi

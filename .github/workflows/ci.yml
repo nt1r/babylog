@@ -72,6 +72,9 @@ jobs:
       - name: Run workflow execution contract tests
         run: node scripts/ci/test-workflow-execution.mjs
 
+      - name: Run PR body validation contract tests
+        run: node scripts/ci/test-pr-body-validation.mjs
+
   guardrails:
     # 作业显示名对应分支保护 Rulesets 必需检查名，调整时须同步更新仓库 Rulesets。
     name: Guardrails & OpenSpec
