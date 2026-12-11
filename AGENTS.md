@@ -27,6 +27,7 @@
 - 前端包管理器固定为 `pnpm`；若当前 shell 的 `node -v` 不满足 `package.json` 的 `engines.node` 范围，先经本机版本管理器（如 `nvs`）切换；新增或修改路由后运行 `pnpm build:web` 重新生成 `src/routeTree.gen.ts` 并纳入版本控制（保证直接运行 `pnpm check`），避免手动编辑。
 - **PR 模板与校验规则是机器契约**：修改 `.github/PULL_REQUEST_TEMPLATE.md`（增删段名、checkbox 项或 Changelog 表格列）时，必须在**同一 PR** 同步 `.github/workflows/pr-validation.yml` 中 `validate-pr-body` 的规则集，并确保 `node scripts/ci/test-pr-body-validation.mjs`（已同时接入 `pnpm lint:guardrails` 与 CI `Lint Workflows`）全部通过，避免模板与校验规则漂移导致全仓 PR 被阻断。
 - **原版 Skill 保持原样**：`.agents/skills/open-code-review-delegate/SKILL.md` 为原版同步 Skill，保持原样不魔改；本仓语义审查约束统一维护在 `.opencodereview/rule.json`（由 `scripts/check-ocr-rules.mjs` 校验）。
+- **双语 README 同步**：根目录同时维护 `README.md`（默认中文）与 `README.en.md`（英文）；修改任一 README，或涉及对外功能、部署运维与 Roadmap 变更时，须在同一 PR 同步更新两份文件并核对互链与锚点。
 
 ## 安全与隐私红线
 
