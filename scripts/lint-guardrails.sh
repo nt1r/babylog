@@ -42,7 +42,7 @@ if (bad.length > 0) {
 }
 ' -- scripts/*.sh scripts/ci/*.sh .githooks/*
 
-# 1.1 前端依赖版本必须精确固定（禁止 ^ / ~ / * / 范围符，避免隐式漂移）
+# 1.1 前端依赖版本必须精确固定（禁止 ^ / ~ / * / 范围符，避免隐式漂移），且 biome.json 的 $schema 版本须与 @biomejs/biome 同步
 node -e '
 const fs = require("node:fs");
 const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
@@ -54,8 +54,16 @@ for (const section of ["dependencies", "devDependencies"]) {
     }
   }
 }
+const biomeVer = pkg.devDependencies?.["@biomejs/biome"];
+if (biomeVer && fs.existsSync("biome.json")) {
+  const biomeCfg = JSON.parse(fs.readFileSync("biome.json", "utf8"));
+  const schemaMatch = String(biomeCfg["\x24schema"] ?? "").match(/\/schemas\/([^/]+)\/schema\.json$/);
+  if (!schemaMatch || schemaMatch[1] !== biomeVer) {
+    bad.push("biome.json \x24schema (" + (schemaMatch ? schemaMatch[1] : "missing") + ") must match devDependencies.@biomejs/biome (" + biomeVer + ")");
+  }
+}
 if (bad.length > 0) {
-  console.error("package.json dependencies must use exact pinned versions (no ^/~ ranges):\n  " + bad.join("\n  "));
+  console.error("package.json / biome.json version pinning check failed:\n  " + bad.join("\n  "));
   process.exit(1);
 }
 '
@@ -87,6 +95,36 @@ if grep -rnE '\b(bg|text|border)-(red|blue|green|yellow|amber|orange|purple|pink
   echo 'Use semantic theme tokens instead of raw Tailwind palette colors' >&2
   exit 1
 fi
+
+# 4.1 业务文本禁止裸用低对比度语义色 text-warning/success/info（须改用 text-*-soft-foreground；仅 Lucide 图标允许带 strokeWidth 使用）
+node -e '
+const fs = require("node:fs");
+const path = require("node:path");
+const bad = [];
+const bareToneRe = /(?<![A-Za-z0-9_-])text-(?:warning|success|info)(?![A-Za-z0-9_-])/;
+const iconTagRe = /<[A-Z][A-Za-z0-9_]*\b[^>]*\bstrokeWidth=/;
+function walk(dir) {
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      walk(full);
+    } else if (entry.isFile() && /\.(?:ts|tsx)$/.test(entry.name) && !full.startsWith("src/components/ui/")) {
+      const lines = fs.readFileSync(full, "utf8").split(/\r?\n/);
+      for (let i = 0; i < lines.length; i++) {
+        const line = lines[i];
+        if (!bareToneRe.test(line)) continue;
+        if (iconTagRe.test(line)) continue;
+        bad.push(full + ":" + (i + 1) + ": " + line.trim());
+      }
+    }
+  }
+}
+walk("src");
+if (bad.length > 0) {
+  console.error("Use text-(warning|success|info)-soft-foreground instead of low-contrast bare text-(warning|success|info) on text elements:\n  " + bad.join("\n  "));
+  process.exit(1);
+}
+'
 
 # 5. 移动端视口统一使用 svh / dvh，避免 100vh / h-screen 被浏览器地址栏遮挡
 if grep -rnE '\b(min-h-screen|h-screen|100vh)\b' src/; then
@@ -186,7 +224,11 @@ elif [ "${CI:-}" = "true" ]; then
 fi
 node scripts/lib/go-lexer.mjs --self-test
 node scripts/check-spec-refs.mjs --self-test
-node scripts/check-spec-refs.mjs
+if [ "${CI:-}" != "true" ] && [ "${CHECK_SPEC_REFS_INCLUDE_CHANGES:-}" = "1" ]; then
+  node scripts/check-spec-refs.mjs --include-changes
+else
+  node scripts/check-spec-refs.mjs
+fi
 
 # 9. 中文注释轻量格式门禁（Go 生产代码包/导出 Go Doc、禁英文分隔栏与纯英文注释、TS 导出禁误用 // 替代 JSDoc，含解析器自检）
 node scripts/check-comments.mjs --self-test

@@ -442,16 +442,16 @@ function buildAdaptiveFeedingOneTap(
   defaultsReady: boolean,
 ): AdaptiveFeedingOneTap {
   const feeding = defaults?.feeding;
-  const lastMilkML = feeding?.last_milk_ml ?? FEEDING_DEFAULTS.milkML;
+  const preferredMilkML = feeding?.suggested_milk_ml ?? feeding?.last_milk_ml ?? FEEDING_DEFAULTS.milkML;
 
   if (!defaultsReady) {
     return {
       title: '再来一顿',
       hint: '加载喂养习惯…',
-      toastTitle: `已记录 · ${lastMilkML} ml 配方奶`,
+      toastTitle: `已记录 · ${preferredMilkML} ml 配方奶`,
       buildRequest: (recordedAt) => ({
         category: 'feeding',
-        payload: { subtype: 'formula', amount_ml: lastMilkML, recorded_at: recordedAt, note: '' },
+        payload: { subtype: 'formula', amount_ml: preferredMilkML, recorded_at: recordedAt, note: '' },
       }),
     };
   }
@@ -461,14 +461,14 @@ function buildAdaptiveFeedingOneTap(
     if (feeding.last_breast_mode === 'bottle') {
       return {
         title: '再来一顿',
-        hint: `${lastMilkML} ml 瓶喂母乳`,
-        toastTitle: `已记录 · ${lastMilkML} ml 瓶喂母乳`,
+        hint: `${preferredMilkML} ml 瓶喂母乳`,
+        toastTitle: `已记录 · ${preferredMilkML} ml 瓶喂母乳`,
         buildRequest: (recordedAt) => ({
           category: 'feeding',
           payload: {
             subtype: 'breast',
             feeding_mode: 'bottle',
-            amount_ml: lastMilkML,
+            amount_ml: preferredMilkML,
             recorded_at: recordedAt,
             note: '',
           },
@@ -477,7 +477,8 @@ function buildAdaptiveFeedingOneTap(
     }
 
     const side = feeding.suggested_breast_side ?? 'left';
-    const durationMin = feeding.last_breast_duration_min || FEEDING_DEFAULTS.breastMin;
+    const durationMin =
+      feeding.suggested_breast_duration_min || feeding.last_breast_duration_min || FEEDING_DEFAULTS.breastMin;
     const sideLabel = BREAST_SIDE_LABELS[side];
     return {
       title: '再来一次亲喂',
@@ -499,11 +500,11 @@ function buildAdaptiveFeedingOneTap(
 
   return {
     title: '再来一顿',
-    hint: `${lastMilkML} ml 配方奶`,
-    toastTitle: `已记录 · ${lastMilkML} ml 配方奶`,
+    hint: `${preferredMilkML} ml 配方奶`,
+    toastTitle: `已记录 · ${preferredMilkML} ml 配方奶`,
     buildRequest: (recordedAt) => ({
       category: 'feeding',
-      payload: { subtype: 'formula', amount_ml: lastMilkML, recorded_at: recordedAt, note: '' },
+      payload: { subtype: 'formula', amount_ml: preferredMilkML, recorded_at: recordedAt, note: '' },
     }),
   };
 }

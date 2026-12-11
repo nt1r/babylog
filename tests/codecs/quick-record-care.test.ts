@@ -42,6 +42,40 @@ describe('resolveCarePresets、createDefaultCareForm 与 careFormFromRecord', ()
       careTitle: '',
     });
   });
+
+  it('实时新建消费洗澡/自定义护理预测与排序胶囊，绝不自动预填大便性状或颜色，往日补录隔离实时预测', () => {
+    const careDefaults = createSmartDefaults({
+      care: {
+        suggested_subtype: 'other',
+        predicted_other: { title: '剪指甲', confidence: 'high', reason: '约每 5 天一次 · 近期到期' },
+        ranked_other_titles: ['剪指甲', '抚触按摩'],
+      },
+    });
+    expect(resolveCarePresets(careDefaults)[0]).toBe('剪指甲');
+    expect(createDefaultCareForm(undefined, careDefaults, true)).toEqual({
+      subtype: 'other',
+      diaperKind: 'pee',
+      stoolConsistency: '',
+      stoolColor: '',
+      careTitle: '剪指甲',
+      careAutoFillReason: '约每 5 天一次 · 近期到期',
+    });
+    // 显式指定 diaper 保持默认嘘嘘且大便字段为空
+    expect(createDefaultCareForm('diaper', careDefaults, true)).toMatchObject({
+      subtype: 'diaper',
+      diaperKind: 'pee',
+      stoolConsistency: '',
+      stoolColor: '',
+    });
+    // 往日补录关闭实时预测
+    expect(createDefaultCareForm(undefined, careDefaults, false)).toEqual({
+      subtype: 'diaper',
+      diaperKind: 'pee',
+      stoolConsistency: '',
+      stoolColor: '',
+      careTitle: '',
+    });
+  });
 });
 
 describe('validateAndBuildCareSubmission', () => {

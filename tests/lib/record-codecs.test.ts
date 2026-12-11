@@ -34,13 +34,25 @@ describe('resolveFeedingPresets', () => {
     expect(emptySolids.suggestedBreastSide).toBe('left');
   });
 
-  it('有历史记录时优先采用智能默认值', () => {
+  it('有历史记录时优先采用时段高频奶量与排序辅食，无时段字段时回退通用智能默认值', () => {
     const defaults = createSmartDefaults();
     const resolved = resolveFeedingPresets(defaults);
     expect(resolved.frequentMilk).toEqual([120, 90, 150]);
     expect(resolved.solidPresets).toEqual([{ food: '高铁米粉', amount: '3 勺' }]);
     expect(resolved.lastBreastSide).toBe('left');
     expect(resolved.suggestedBreastSide).toBe('right');
+
+    const slotDefaults = createSmartDefaults({
+      feeding: {
+        time_slot_frequent_milk_ml: [120, 150, 180],
+        ranked_solids: [{ food: '南瓜泥', amount: '半碗' }],
+      },
+    });
+    const slotResolved = resolveFeedingPresets(slotDefaults, true);
+    expect(slotResolved.frequentMilk).toEqual([120, 150, 180]);
+    expect(slotResolved.solidPresets).toEqual([{ food: '南瓜泥', amount: '半碗' }]);
+    // 往日补录隔离今日时段奶量档位，回退通用高频奶量
+    expect(resolveFeedingPresets(slotDefaults, false).frequentMilk).toEqual([120, 90, 150]);
   });
 });
 

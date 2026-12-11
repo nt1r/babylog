@@ -15,7 +15,33 @@ const SLEEP_BOUNDS = {
   maxMin: 24 * 60,
   defaultNapMin: 60,
   defaultNightMin: 480,
+  /** 达到或超过 4 小时的连续睡眠默认视作夜觉，防止 19:xx 早睡宝宝在微调入睡/醒来时间时被误判为小睡。 */
+  longSleepNightMin: 240,
 } as const;
+
+/**
+ * 在用户未显式锁定睡眠类型的前提下，结合新入睡时刻与总时长推导睡眠子类型：
+ * - 已锁定时始终保持用户选择；
+ * - 有效时长达到 4 小时及以上时稳定判为夜觉，避免 19:00–19:59 入睡的整夜觉被硬编码钟点规则翻回小睡；
+ * - 其余短时睡眠按入睡钟点回退常规昼夜判断。
+ */
+export function inferSleepSubtypeOnTimeEdit(
+  currentSubtype: SleepSubtype,
+  nextStartDate: Date,
+  nextDurationMin: number,
+  subtypeLocked: boolean,
+): SleepSubtype {
+  if (subtypeLocked) {
+    return currentSubtype;
+  }
+  if (nextDurationMin >= SLEEP_BOUNDS.longSleepNightMin) {
+    return 'night';
+  }
+  return guessSleepSubtype(nextStartDate);
+}
+
+const DEFAULT_NAP_DURATION_PRESETS: readonly number[] = [30, 45, 60, 90, 120];
+const DEFAULT_NIGHT_DURATION_PRESETS: readonly number[] = [360, 420, 480, 540, 600];
 
 export interface SleepFormState {
   subtype: SleepSubtype;
@@ -23,12 +49,23 @@ export interface SleepFormState {
   startTime: string;
   endDate: string;
   endTime: string;
+  durationHint?: string;
 }
 
 interface SleepBuildContext {
   readonly note: string;
   readonly editId?: number;
   readonly now?: Date;
+}
+
+/** 解析睡眠快捷时长档位（优先消费当前子类型的宝宝习惯时长档，无历史回退标准预设）。 */
+export function resolveSleepDurationPresets(subtype: SleepSubtype, defaults?: SmartDefaults): readonly number[] {
+  if (subtype === 'night') {
+    const custom = defaults?.sleep.night_duration_presets;
+    return custom && custom.length > 0 ? custom : DEFAULT_NIGHT_DURATION_PRESETS;
+  }
+  const custom = defaults?.sleep.nap_duration_presets;
+  return custom && custom.length > 0 ? custom : DEFAULT_NAP_DURATION_PRESETS;
 }
 
 /** 统一计算睡眠草稿的分钟数，作为界面预览与提交校验的单一事实来源。 */
@@ -52,14 +89,25 @@ export function createAnchoredSleepForm(
   defaults?: SmartDefaults,
   anchorMode: 'end' | 'start' = 'end',
   now: Date = anchorDate,
+  allowLivePredictions = true,
 ): SleepFormState {
   const safeAnchor = anchorDate.getTime() > now.getTime() ? now : anchorDate;
-  const subtype: SleepSubtype =
-    initialSubtype === 'nap' || initialSubtype === 'night' ? initialSubtype : guessSleepSubtype(safeAnchor);
-  const defaultMin =
-    subtype === 'night'
+  const explicitSubtype: SleepSubtype | undefined =
+    initialSubtype === 'nap' || initialSubtype === 'night' ? initialSubtype : undefined;
+  const learnedSubtype = allowLivePredictions ? defaults?.sleep.suggested_subtype : undefined;
+  const subtype: SleepSubtype = explicitSubtype ?? learnedSubtype ?? guessSleepSubtype(safeAnchor);
+
+  const predictedSubtypeMatches =
+    allowLivePredictions &&
+    defaults?.sleep.suggested_duration_min !== undefined &&
+    subtype === (defaults.sleep.suggested_subtype ?? guessSleepSubtype(safeAnchor));
+
+  const defaultMin = predictedSubtypeMatches
+    ? (defaults.sleep.suggested_duration_min ?? SLEEP_BOUNDS.defaultNapMin)
+    : subtype === 'night'
       ? (defaults?.sleep.suggested_night_min ?? SLEEP_BOUNDS.defaultNightMin)
       : (defaults?.sleep.suggested_nap_min ?? SLEEP_BOUNDS.defaultNapMin);
+  const durationHint = predictedSubtypeMatches ? defaults?.sleep.suggested_duration_reason : undefined;
 
   if (anchorMode === 'start') {
     const rawEnd = addMinutes(safeAnchor, defaultMin);
@@ -93,6 +141,7 @@ export function createAnchoredSleepForm(
     startTime: startParts.time,
     endDate: endParts.date,
     endTime: endParts.time,
+    ...(durationHint ? { durationHint } : {}),
   };
 }
 

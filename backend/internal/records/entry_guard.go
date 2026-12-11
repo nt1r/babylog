@@ -105,21 +105,8 @@ type EntryGuardWarning struct {
 	Threshold      *float64          `json:"threshold,omitempty"`
 }
 
-func intPtrVal(v int) *int           { return &v }
-func floatPtrVal(v float64) *float64 { return &v }
-
-func derefStr(p *string) string {
-	if p == nil {
-		return ""
-	}
-	return *p
-}
-
 func normalizeGuardText(p *string) string {
-	if p == nil {
-		return ""
-	}
-	return strings.ToLower(strings.TrimSpace(*p))
+	return normalizeTextKey(derefStr(p))
 }
 
 func equalIntPtr(a, b *int) bool {

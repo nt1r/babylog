@@ -85,6 +85,9 @@
 | 日常记录 | `daily_records_test.go` / `TestRecordsBatchCreateAtomicityAndSummaryIntegration` | 正常主流程 | 批量补录混合/单边与 20 条上限原子落库，联动验证列表、每日小计、看板、默认值与多宝宝隔离 |
 | 日常记录 | `daily_records_test.go` / `TestFeedingAndHealthFilteredPaginationSummaries` | 边界/变体 | 喂养 7d/30d 过滤、超尾页空 JSON、稀疏跨月分页完整小计、健康逗号多子类型隔离与非法 token 400 |
 | 日常记录 | `daily_records_test.go` / `TestRecordsSmartDefaultsStarterAndEvolution` | 边界/变体 | 空历史冷启动默认值与多品类历史演进（Top-3 奶量破平局、亲喂换侧、辅食/用药去重保最新份量剂量、睡眠中位数、护理去重限 5 条） |
+| 日常记录 | `daily_records_test.go` / `TestRecordsSmartDefaultsMedicineAlternationAndRoutines` | 边界/变体 | 跨日 AD/D3 交替（含空格归一化、偶发抗干扰、漏服顺延）、同日抑制与降权、近 24h 短间隔退烧交替、晚间常服及多宝宝隔离 |
+| 日常记录 | `daily_records_test.go` / `TestRecordsSmartDefaultsTemperatureAndTimeSuggestions` | 边界/变体 | 智能默认值非法时区 400、体温与用药独立回溯、常态中位数/发烧观测态双模体温与动态胶囊，以及习惯钟点/稳定间隔时间胶囊过滤 |
+| 日常记录 | `daily_records_test.go` / `TestRecordsSmartDefaultsTimeOfDayFeedingSleepCareAndSubtypes` | 边界/变体 | 四类记录 ±2h 时段预测（分时段奶量、中位亲喂、午间辅食、自学习睡眠时长胶囊、晚间洗澡与多日周期护理）及跨时区切换 |
 | 日常记录 | `daily_records_test.go` / `TestRecordsEntryGuardDuplicateMatrixAndSleepOverlap` | 边界/变体 | Entry Guard ±15 分钟疑似重复截断、前/同/后方向、育儿例外与生长放行及睡眠严格重叠判定 |
 | 日常记录 | `daily_records_test.go` / `TestRecordsEntryGuardNumericOutliersAndBaselines` | 边界/变体 | Entry Guard 奶量/亲喂冷启动与历史中位数基线、小睡/夜觉异常时长与极端体温离群判定 |
 | 日常记录 | `daily_records_test.go` / `TestRecordsEntryGuardForceOverrideAndEditScoping` | 边界/变体 | Entry Guard 多告警聚合、`?force=true` 放行不绕过 400 硬校验与编辑脏字段精准作用域 |

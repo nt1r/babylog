@@ -160,13 +160,17 @@ func (h *recordsHandler) registerRoutes(group *gin.RouterGroup) {
 	})
 }
 
-// getDefaults 处理 GET /api/babies/:babyId/records/defaults，汇总返回前端快捷录入所需的智能默认值。
+// getDefaults 处理 GET /api/babies/:babyId/records/defaults，按可选 ?tz= 本地时区汇总返回智能默认值与预测结果。
 func (h *recordsHandler) getDefaults(c *gin.Context) {
 	babyID, ok := mustBabyID(c)
 	if !ok {
 		return
 	}
-	defaults, err := h.recordStore.GetSmartDefaults(c.Request.Context(), babyID)
+	loc, ok := parseTimezoneQuery(c)
+	if !ok {
+		return
+	}
+	defaults, err := h.recordStore.GetSmartDefaults(c.Request.Context(), babyID, loc)
 	if err != nil {
 		writeAPIError(c, h.logger, "getDefaults", err)
 		return

@@ -3,6 +3,8 @@ import {
   applySleepDateChange,
   computeSleepDurationMin,
   createAnchoredSleepForm,
+  inferSleepSubtypeOnTimeEdit,
+  resolveSleepDurationPresets,
   sleepFormFromRecord,
   validateAndBuildSleepSubmission,
 } from '@/components/quick-record/codecs/sleep';
@@ -86,6 +88,48 @@ describe('createAnchoredSleepForm', () => {
     const form = createAnchoredSleepForm(futureAnchor, 'nap', defaults, 'start', now);
     expect(computeSleepDurationMin(form)).toBe(45);
     expect(form.endTime).toBe('15:00');
+  });
+
+  it('实时新建消费自学习睡眠子类型、时段中位数与动态习惯胶囊；往日补录隔离实时时段预测', () => {
+    const slotSleep = createSmartDefaults({
+      sleep: {
+        suggested_nap_min: 60,
+        suggested_night_min: 540,
+        suggested_subtype: 'night',
+        suggested_duration_min: 630,
+        suggested_duration_reason: '参考近期此时段夜觉中位数 10 小时 30 分钟',
+        nap_duration_presets: [30, 45, 60, 95, 120],
+        night_duration_presets: [360, 480, 540, 630],
+      },
+    });
+    const morningWake = localDate(2026, 11, 23, 6, 50);
+    const live = createAnchoredSleepForm(morningWake, undefined, slotSleep, 'end', morningWake, true);
+    expect(live.subtype).toBe('night');
+    expect(computeSleepDurationMin(live)).toBe(630);
+    expect(live.durationHint).toBe('参考近期此时段夜觉中位数 10 小时 30 分钟');
+
+    // 往日锚定模式关闭实时时段预测，06:50 回退默认 nap 与通用中位数 60 分钟
+    const hist = createAnchoredSleepForm(morningWake, undefined, slotSleep, 'end', morningWake, false);
+    expect(hist.subtype).toBe('nap');
+    expect(computeSleepDurationMin(hist)).toBe(60);
+    expect(hist.durationHint).toBeUndefined();
+
+    expect(resolveSleepDurationPresets('nap', slotSleep)).toEqual([30, 45, 60, 95, 120]);
+    expect(resolveSleepDurationPresets('night', slotSleep)).toEqual([360, 480, 540, 630]);
+    expect(resolveSleepDurationPresets('nap', undefined)).toContain(45);
+  });
+
+  it('inferSleepSubtypeOnTimeEdit 保护长时夜觉不被 19:xx 入睡误翻回小睡，并严格尊重已锁定类型', () => {
+    // 19:30 入睡、11 小时整夜觉未锁定时保持 night，不被 20:00–05:59 硬编码边界翻回 nap
+    expect(inferSleepSubtypeOnTimeEdit('night', localDate(2026, 11, 22, 19, 30), 675, false)).toBe('night');
+    // 刚达到 4 小时（240 分钟）连续睡眠亦判为 night
+    expect(inferSleepSubtypeOnTimeEdit('nap', localDate(2026, 11, 22, 19, 45), 240, false)).toBe('night');
+    // 短时睡眠仍按入睡钟点自动切换
+    expect(inferSleepSubtypeOnTimeEdit('night', localDate(2026, 11, 23, 10, 0), 45, false)).toBe('nap');
+    expect(inferSleepSubtypeOnTimeEdit('nap', localDate(2026, 11, 22, 22, 0), 90, false)).toBe('night');
+    // 用户手动锁定子类型后，无论时长与时刻如何变化始终维持原选择
+    expect(inferSleepSubtypeOnTimeEdit('nap', localDate(2026, 11, 22, 22, 0), 600, true)).toBe('nap');
+    expect(inferSleepSubtypeOnTimeEdit('night', localDate(2026, 11, 23, 14, 0), 30, true)).toBe('night');
   });
 });
 

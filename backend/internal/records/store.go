@@ -134,7 +134,6 @@ func (s *Store) rangeBoundsUTC(rangeKey string, loc *time.Location) (startUTC, e
 }
 
 type utcRange struct {
-	start    time.Time
 	end      time.Time
 	startUTC string
 	endUTC   string
@@ -167,7 +166,6 @@ func mergedDateRangesUTC(keys map[string]struct{}, loc *time.Location) []utcRang
 			continue
 		}
 		ranges = append(ranges, utcRange{
-			start:    dayStart,
 			end:      dayEnd,
 			startUTC: timeutil.FormatUTC(dayStart),
 			endUTC:   timeutil.FormatUTC(dayEnd),

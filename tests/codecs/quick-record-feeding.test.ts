@@ -41,6 +41,37 @@ describe('createDefaultFeedingForm 与 feedingFormFromRecord', () => {
     expect(createDefaultFeedingForm('solid', defaults).subtype).toBe('solid');
   });
 
+  it('实时新建消费时段奶量、中位亲喂时长与高置信辅食预填；往日补录隔离今日时段预测', () => {
+    const slotDefaults = createSmartDefaults({
+      feeding: {
+        last_milk_ml: 120,
+        suggested_milk_ml: 150,
+        suggested_milk_reason: '此时段常喝 150 ml',
+        last_breast_duration_min: 3,
+        suggested_breast_duration_min: 15,
+        suggested_subtype: 'solid',
+        predicted_solid: { food: '高铁米粉', amount: '半碗', confidence: 'high', reason: '此时段常吃辅食' },
+      },
+    });
+    expect(createDefaultFeedingForm(undefined, slotDefaults, true)).toMatchObject({
+      subtype: 'solid',
+      amountMLText: '150',
+      breastMinText: '15',
+      milkHint: '此时段常喝 150 ml',
+      solidFood: '高铁米粉',
+      solidAmount: '半碗',
+      solidAutoFillReason: '此时段常吃辅食',
+    });
+    // 显式指定 formula 不被 suggested_subtype 覆盖
+    expect(createDefaultFeedingForm('formula', slotDefaults, true).subtype).toBe('formula');
+    // 往日补录不应用时段奶量、默认切辅食或自动填辅食
+    const historical = createDefaultFeedingForm(undefined, slotDefaults, false);
+    expect(historical.subtype).toBe('formula');
+    expect(historical.amountMLText).toBe('120');
+    expect(historical.solidFood).toBe('');
+    expect(historical.milkHint).toBeUndefined();
+  });
+
   it('将喂养记录 DTO 回填为受控字符串，缺失可选字段安全兜底', () => {
     const defaults = createSmartDefaults({ feeding: { last_milk_ml: 130, suggested_breast_side: 'right' } });
     const solid = createFeedingRecord({

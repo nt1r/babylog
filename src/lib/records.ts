@@ -158,14 +158,56 @@ interface ListResult<T, S> {
   daily_summaries: Record<string, S>;
 }
 
+type PredictionConfidence = 'high' | 'low';
+export type TemperaturePredictionMode = 'fever' | 'normal' | 'starter';
+export type MedicinePredictionPattern = 'cross_day_cycle' | 'intraday_alternation' | 'time_slot';
+type TimeSuggestionSource = 'habit_clock' | 'interval';
+
+export interface TimeSuggestion {
+  recorded_at: string;
+  label: string;
+  source: TimeSuggestionSource;
+}
+
 export interface MedicinePreset {
   name: string;
   dosage: string;
+  taken_today?: boolean;
+  group_done_today?: boolean;
+}
+
+interface MedicinePrediction {
+  name: string;
+  dosage: string;
+  confidence: PredictionConfidence;
+  reason: string;
+  pattern: MedicinePredictionPattern;
+}
+
+interface TemperaturePrediction {
+  value_c: number;
+  mode: TemperaturePredictionMode;
+  reason?: string;
+  presets: number[];
+  normal_baseline_c?: number;
 }
 
 export interface SolidFoodPreset {
   food: string;
   amount: string;
+}
+
+interface SolidPrediction {
+  food: string;
+  amount: string;
+  confidence: PredictionConfidence;
+  reason: string;
+}
+
+interface CareTitlePrediction {
+  title: string;
+  confidence: PredictionConfidence;
+  reason: string;
 }
 
 export interface SmartDefaults {
@@ -179,17 +221,39 @@ export interface SmartDefaults {
     last_breast_side: BreastSide | null;
     suggested_breast_side: BreastSide;
     recent_solids: SolidFoodPreset[];
+    suggested_subtype?: FeedingSubtype;
+    suggested_milk_ml?: number;
+    suggested_milk_reason?: string;
+    time_slot_frequent_milk_ml?: number[];
+    suggested_breast_duration_min?: number;
+    predicted_solid?: SolidPrediction;
+    ranked_solids?: SolidFoodPreset[];
+    time_suggestions?: Partial<Record<FeedingSubtype, TimeSuggestion[]>>;
   };
   sleep: {
     suggested_nap_min: number;
     suggested_night_min: number;
+    suggested_subtype?: SleepSubtype;
+    suggested_duration_min?: number;
+    suggested_duration_reason?: string;
+    nap_duration_presets?: number[];
+    night_duration_presets?: number[];
   };
   health: {
     last_temperature_c: number;
     recent_medicines: MedicinePreset[];
+    suggested_subtype?: 'temperature' | 'medicine';
+    temperature?: TemperaturePrediction;
+    predicted_medicine?: MedicinePrediction;
+    ranked_medicines?: MedicinePreset[];
+    time_suggestions?: Partial<Record<'temperature' | 'medicine', TimeSuggestion[]>>;
   };
   care: {
     recent_other_titles: string[];
+    suggested_subtype?: CareSubtype;
+    predicted_other?: CareTitlePrediction;
+    ranked_other_titles?: string[];
+    time_suggestions?: Partial<Record<CareSubtype, TimeSuggestion[]>>;
   };
 }
 
@@ -325,7 +389,7 @@ async function deleteRecord(babyId: number, category: RecordCategory, id: number
 export function useSmartDefaultsQuery(enabled = true) {
   return useBabyQuery({
     queryKey: babyRecordDefaultsQueryKey,
-    queryFn: (babyId, signal) => babyApiRequest<SmartDefaults>(babyId, '/records/defaults', { signal }),
+    queryFn: (babyId, signal) => babyApiRequest<SmartDefaults>(babyId, '/records/defaults', { tz: true, signal }),
     enabled,
   });
 }
