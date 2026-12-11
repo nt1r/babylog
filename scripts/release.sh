@@ -385,16 +385,12 @@ if [ "$NEED_PREPARE_PR" -eq 1 ]; then
     # 推送完成后立即切回原分支并清理本地临时分支，保持当前工作区还原
     restore_original_branch
 
-    PREP_PR_BODY_FILE=$(mktemp "${TMPDIR:-/tmp}/babylog-prep-pr-body-XXXXXX.md")
-    if [ "$NEED_PKG_BUMP" -eq 1 ] && [ "$NEED_CHANGELOG_CUT" -eq 1 ]; then
-      node "$META_HELPER" render-prep-pr-body --tag="$TAG" --date="$RELEASE_DATE" --bump-pkg --cut-changelog --out="$PREP_PR_BODY_FILE"
-    elif [ "$NEED_PKG_BUMP" -eq 1 ]; then
-      node "$META_HELPER" render-prep-pr-body --tag="$TAG" --date="$RELEASE_DATE" --bump-pkg --out="$PREP_PR_BODY_FILE"
-    elif [ "$NEED_CHANGELOG_CUT" -eq 1 ]; then
-      node "$META_HELPER" render-prep-pr-body --tag="$TAG" --date="$RELEASE_DATE" --cut-changelog --out="$PREP_PR_BODY_FILE"
-    else
-      node "$META_HELPER" render-prep-pr-body --tag="$TAG" --date="$RELEASE_DATE" --out="$PREP_PR_BODY_FILE"
-    fi
+    # 末尾 XXXXXX 兼容 macOS BSD mktemp 与 GNU mktemp 随机后缀替换
+    PREP_PR_BODY_FILE=$(mktemp "${TMPDIR:-/tmp}/babylog-prep-pr-body.XXXXXX")
+    set -- render-prep-pr-body --tag="$TAG" --date="$RELEASE_DATE" --out="$PREP_PR_BODY_FILE"
+    [ "$NEED_PKG_BUMP" -eq 1 ] && set -- "$@" --bump-pkg
+    [ "$NEED_CHANGELOG_CUT" -eq 1 ] && set -- "$@" --cut-changelog
+    node "$META_HELPER" "$@"
 
     PREP_PR_URL=$(gh pr create \
       --base dev \

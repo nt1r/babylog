@@ -1,8 +1,9 @@
 /**
  * BabyLog 发版元数据单一事实来源模块：
- * 统一提供 SemVer 2.0.0 严格校验与版本序比较、`package.json` 版本号更新，
- * 以及 `CHANGELOG.md` 章节提取与 `[Unreleased]` 精准切分，供 `scripts/release-check.sh`
- * 与 `scripts/release.sh` 共用，避免多处复制正则与解析逻辑产生漂移。
+ * 统一提供 SemVer 2.0.0 严格校验与版本序比较、`package.json` 版本号更新、
+ * `CHANGELOG.md` 章节提取与 `[Unreleased]` 精准切分，以及阶段 1 版本准备 PR 的 8 段合规正文渲染
+ * （`renderPrepPrBody` / `render-prep-pr-body`），供 `scripts/release-check.sh` 与 `scripts/release.sh` 共用，
+ * 避免多处复制正则与解析逻辑产生漂移。
  */
 
 import assert from 'node:assert/strict';
@@ -243,7 +244,7 @@ export function renderPrepPrBody({ tag, version, date, bumpPkg = false, cutChang
     '',
     '- [x] 一个 PR 只解决一个 Issue，不夹带无关改动',
     '- [ ] 涉及系统对外行为、接口、认证或数据结构变更时，已同步对应 OpenSpec 变更（`openspec/changes/<change-name>`）并通过校验',
-    '- [x] 已按 `AGENTS.md` 任务分流矩阵运行本地检查（跨端改动已运行 `pnpm verify` 且全部通过）',
+    '- [x] 已按 `AGENTS.md` 任务分流矩阵运行本地检查（跨端改动已执行 `pnpm verify` 且全部通过）',
     '- [ ] （可选）已在本地完成 AI 委托语义自检（`open-code-review-delegate`）',
     '- [x] 代码注释只写当前静态约束；变更历史在 commit message，修复叙述在 PR 正文，均不混入注释',
     '- [x] 未提交本地数据库（`data/`、`*.sqlite`）、密码文件、`.env`、临时验证工件或无关文件',
@@ -255,7 +256,7 @@ export function renderPrepPrBody({ tag, version, date, bumpPkg = false, cutChang
   ].join('\n');
 }
 
-/** 运行内置自检，覆盖 SemVer 边界、版本序比较、package.json 更新与 CHANGELOG 切分。 */
+/** 运行内置自检，覆盖 SemVer 边界、版本序比较、package.json 更新、CHANGELOG 切分与版本准备 PR 正文渲染。 */
 function runSelfTest() {
   assert.equal(parseSemver('0.1.0')?.tag, 'v0.1.0');
   assert.equal(parseSemver('v1.2.3-rc.1', { requireV: true })?.isPrerelease, true);
