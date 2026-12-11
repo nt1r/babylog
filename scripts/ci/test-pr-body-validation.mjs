@@ -33,14 +33,35 @@ const CHECKBOX_SECTION_SNAPSHOT = {
   提交前确认: 10,
 };
 
+/** 从 `pr-validation.yml` 源码提取 `check-commit-authors` 作业的纯核心助手源码供 vm 加载。 */
+function extractAuthorCheckCoreSource(ymlSource) {
+  const jobBody = extractJobBlock(ymlSource, 'check-commit-authors');
+  const script = extractStepBlock(jobBody, 'Check commit authors linked to GitHub', 'script');
+  const wrapIdx = script.indexOf(WRAP_MARKER);
+  assert.notEqual(wrapIdx, -1, `check-commit-authors 脚本缺少分节横幅：${WRAP_MARKER}`);
+  const corePart = script.slice(0, wrapIdx).replace(/\s+$/, '\n');
+  return `${corePart}module.exports = { isSameRepoReleaseMergePr, sanitizeInlineCell, formatUnlinkedCommitRow };\n`;
+}
+
+/** 在隔离 vm 上下文中加载 `check-commit-authors` 生产核心助手。 */
+function loadExtractedAuthorCheckCore(coreSource) {
+  const target = { exports: {} };
+  vm.runInNewContext(
+    coreSource,
+    { module: target, exports: target.exports },
+    { filename: 'pr-validation.yml (check-commit-authors inline JS)' },
+  );
+  return target.exports;
+}
+
 /** 从 `pr-validation.yml` 源码提取 `validate-pr-body` 作业的完整 inline JS 脚本。 */
-export function extractPrBodyInlineScript(ymlSource) {
+function extractPrBodyInlineScript(ymlSource) {
   const jobBody = extractJobBlock(ymlSource, 'validate-pr-body');
   return extractStepBlock(jobBody, 'Validate PR body against template', 'script');
 }
 
 /** 从 `pr-validation.yml` 源码提取校验核心（评论包装分节横幅之前）并附加导出语句供 vm 加载。 */
-export function extractPrBodyCoreSource(ymlSource) {
+function extractPrBodyCoreSource(ymlSource) {
   const script = extractPrBodyInlineScript(ymlSource);
   const wrapIdx = script.indexOf(WRAP_MARKER);
   assert.notEqual(wrapIdx, -1, `validate-pr-body 脚本缺少分节横幅：${WRAP_MARKER}`);
@@ -49,7 +70,7 @@ export function extractPrBodyCoreSource(ymlSource) {
 }
 
 /** 在隔离 vm 上下文中加载从工作流提取出的生产校验核心，并将返回值规范化为宿主 realm 纯对象。 */
-export function loadExtractedPrBodyCore(coreSource) {
+function loadExtractedPrBodyCore(coreSource) {
   const target = { exports: {} };
   vm.runInNewContext(
     coreSource,
@@ -66,7 +87,7 @@ export function loadExtractedPrBodyCore(coreSource) {
 }
 
 /** 从提取的核心源码中解析 `EXPECTED_SECTIONS` 段名清单（禁止在测试中另存第二事实源）。 */
-export function parseExpectedSections(coreSource) {
+function parseExpectedSections(coreSource) {
   const m = coreSource.match(/const EXPECTED_SECTIONS = \[([\s\S]*?)\];/);
   assert.ok(m, '提取的核心源码中未找到 EXPECTED_SECTIONS 定义');
   const items = [...m[1].matchAll(/'((?:[^'\\]|\\.)*)'/g)].map((x) => x[1]);
@@ -75,14 +96,14 @@ export function parseExpectedSections(coreSource) {
 }
 
 /** 从提取的核心源码中解析 R2 失败文案声明的变更类型选项数。 */
-export function parseR2TypeCount(coreSource) {
+function parseR2TypeCount(coreSource) {
   const m = coreSource.match(/请在 (\d+) 个选项中勾选/);
   assert.ok(m, '核心源码中未找到 R2 文案的选项数（请在 N 个选项中勾选）');
   return Number(m[1]);
 }
 
 /** 解析 Markdown 模板中的全部二级标题段名（按出现顺序返回）。 */
-export function parseTemplateSections(templateText) {
+function parseTemplateSections(templateText) {
   /** @type {string[]} */
   const names = [];
   for (const line of templateText.replace(/\r\n?/g, '\n').split('\n')) {
@@ -93,7 +114,7 @@ export function parseTemplateSections(templateText) {
 }
 
 /** 按二级标题段统计模板中 checkbox 行总数。 */
-export function parseTemplateCheckboxCounts(templateText) {
+function parseTemplateCheckboxCounts(templateText) {
   /** @type {Record<string, number>} */
   const counts = {};
   let current = null;
@@ -111,7 +132,7 @@ export function parseTemplateCheckboxCounts(templateText) {
 }
 
 /** 解析模板 `## Changelog` 段的表头单元格列表。 */
-export function parseTemplateChangelogHeaders(templateText) {
+function parseTemplateChangelogHeaders(templateText) {
   let inChangelog = false;
   for (const line of templateText.replace(/\r\n?/g, '\n').split('\n')) {
     const m = line.match(/^## (.*?)\s*$/);
@@ -143,7 +164,7 @@ function fillTemplateSections(templateText, overrides) {
 
   for (const line of lines) {
     if (!fenceChar) {
-      const open = line.match(/^\s*(`{3,}|~{3,})/);
+      const open = line.match(/^\s*(`{3,})[^`]*$/) || line.match(/^\s*(~{3,}).*$/);
       if (open) {
         fenceChar = open[1][0];
         fenceLen = open[1].length;
@@ -211,11 +232,13 @@ function buildValidPrBody(templateText, overrides = {}) {
 }
 
 /** 运行纯内存解析器边界与变异检测自检（零磁盘 IO）。 */
-export function runSelfTest() {
+function runSelfTest() {
   const sampleTemplate = [
     '## 变更类型',
+    '### 子标题不计入二级段名',
     '- [ ] 新特性（feat）',
-    '- [ ] 问题修复（fix）',
+    '  * [x] 缩进星号复选框',
+    '> - [ ] 引用块内的复选框不计入',
     '## 影响范围',
     '- [ ] 后端',
     '## Changelog',
@@ -227,9 +250,22 @@ export function runSelfTest() {
   assert.deepEqual(parseTemplateSections(sampleTemplate), ['变更类型', '影响范围', 'Changelog']);
   assert.deepEqual(parseTemplateCheckboxCounts(sampleTemplate), { 变更类型: 2, 影响范围: 1 });
   assert.deepEqual(parseTemplateChangelogHeaders(sampleTemplate), ['模块', 'Changelog', 'Related issues']);
+  assert.equal(parseTemplateChangelogHeaders('## 变更类型\n- [ ] 无 Changelog 段'), null);
+  assert.equal(parseTemplateChangelogHeaders('## Changelog\n无表格文本'), null);
 
   const syntheticYml = [
     'jobs:',
+    '  check-commit-authors:',
+    '    timeout-minutes: 10',
+    '    steps:',
+    '      - name: Check commit authors linked to GitHub',
+    '        with:',
+    '          script: |',
+    '            function isSameRepoReleaseMergePr() { return false; }',
+    "            function sanitizeInlineCell(v) { return String(v || ''); }",
+    "            function formatUnlinkedCommitRow() { return '| `a` | `b` | `c` |'; }",
+    `            ${WRAP_MARKER}`,
+    '            console.log("author wrap");',
     '  validate-pr-body:',
     '    timeout-minutes: 10',
     '    steps:',
@@ -246,6 +282,12 @@ export function runSelfTest() {
     '            console.log("wrap");',
   ].join('\n');
 
+  const authorCore = extractAuthorCheckCoreSource(syntheticYml);
+  const loadedAuthor = loadExtractedAuthorCheckCore(authorCore);
+  assert.equal(typeof loadedAuthor.isSameRepoReleaseMergePr, 'function');
+  assert.equal(typeof loadedAuthor.sanitizeInlineCell, 'function');
+  assert.equal(typeof loadedAuthor.formatUnlinkedCommitRow, 'function');
+
   const coreSource = extractPrBodyCoreSource(syntheticYml);
   assert.deepEqual(parseExpectedSections(coreSource), ['变更类型', '影响范围']);
   assert.equal(parseR2TypeCount(coreSource), 2);
@@ -254,13 +296,14 @@ export function runSelfTest() {
   assert.equal(typeof loaded.evaluatePrBodyExemption, 'function');
 
   // 负向自检：缺少横幅、缺少 EXPECTED_SECTIONS、缺少 R2 计数文案均须立刻抛错。
-  assert.throws(() => extractPrBodyCoreSource(syntheticYml.replace(WRAP_MARKER, '// 无横幅')), /缺少分节横幅/);
+  assert.throws(() => extractAuthorCheckCoreSource(syntheticYml.replaceAll(WRAP_MARKER, '// 无横幅')), /缺少分节横幅/);
+  assert.throws(() => extractPrBodyCoreSource(syntheticYml.replaceAll(WRAP_MARKER, '// 无横幅')), /缺少分节横幅/);
   assert.throws(() => parseExpectedSections('const OTHER = [];'), /未找到 EXPECTED_SECTIONS/);
   assert.throws(() => parseR2TypeCount('没有选项数提示'), /未找到 R2 文案的选项数/);
 }
 
 /** 运行全量 PR 模板与 `pr-validation.yml` 机器契约回归测试。 */
-export function runFullSuite(repoRoot = DEFAULT_REPO_ROOT) {
+function runFullSuite(repoRoot = DEFAULT_REPO_ROOT) {
   const ymlPath = path.join(repoRoot, '.github', 'workflows', 'pr-validation.yml');
   const templatePath = path.join(repoRoot, '.github', 'PULL_REQUEST_TEMPLATE.md');
   const dependabotPath = path.join(repoRoot, '.github', 'dependabot.yml');
@@ -271,6 +314,9 @@ export function runFullSuite(repoRoot = DEFAULT_REPO_ROOT) {
 
   const coreSource = extractPrBodyCoreSource(ymlSource);
   const { validatePrBody, evaluatePrBodyExemption } = loadExtractedPrBodyCore(coreSource);
+  const authorCoreSource = extractAuthorCheckCoreSource(ymlSource);
+  const { isSameRepoReleaseMergePr, sanitizeInlineCell, formatUnlinkedCommitRow } =
+    loadExtractedAuthorCheckCore(authorCoreSource);
 
   /** @type {Array<{ name: string, fn: () => void }>} */
   const cases = [];
@@ -371,6 +417,7 @@ export function runFullSuite(repoRoot = DEFAULT_REPO_ROOT) {
     const authorJob = extractJobBlock(ymlSource, 'check-commit-authors');
     assert.match(authorJob, /github\.paginate\(github\.rest\.pulls\.listCommits/);
     assert.match(authorJob, /github\.paginate\(github\.rest\.issues\.listComments/);
+    assert.match(authorJob, /c\.user\?\.login === 'github-actions\[bot\]'/);
     assert.match(authorJob, /<!-- pr-validation-author-check -->/);
     assert.match(authorJob, /dependabot\[bot\]/);
     assert.match(authorJob, /github-actions\[bot\]/);
@@ -378,6 +425,7 @@ export function runFullSuite(repoRoot = DEFAULT_REPO_ROOT) {
 
     const bodyJob = extractJobBlock(ymlSource, 'validate-pr-body');
     assert.match(bodyJob, /github\.paginate\(github\.rest\.issues\.listComments/);
+    assert.match(bodyJob, /c\.user\?\.login === 'github-actions\[bot\]'/);
     assert.match(bodyJob, /<!-- pr-validation-body-check -->/);
     assert.doesNotMatch(ymlSource, /continew-org\/continew-admin/, '工作流提示链接不得硬编码外部参照仓库地址');
   });
@@ -441,7 +489,7 @@ export function runFullSuite(repoRoot = DEFAULT_REPO_ROOT) {
     assert.deepEqual(res.advisories, [], CONTRACT_HINT);
   });
 
-  // ===== 豁免与安全隔离回归（E1~E6，直接执行从 yml 提取的 evaluatePrBodyExemption）=====
+  // ===== 豁免与安全隔离回归（E1~E5，直接执行从 yml 提取的 evaluatePrBodyExemption）=====
   addCase('E1: dependabot[bot] 发起的 PR 在 Validate PR body 中显式放行', () => {
     const res = evaluatePrBodyExemption({
       user: { login: 'dependabot[bot]' },
@@ -491,7 +539,50 @@ export function runFullSuite(repoRoot = DEFAULT_REPO_ROOT) {
     }
   });
 
-  // ===== scripts/release.sh 阶段 1 真实生成正文回归（R1~R3）=====
+  // ===== 提交作者校验核心安全回归（A1~A2，直接执行从 yml 提取的 check-commit-authors 核心）=====
+  addCase(
+    'A1: check-commit-authors 表格渲染以行内代码隔离作者名与邮箱，防 Markdown/图片/@mention 注入与超长撑破',
+    () => {
+      const row = formatUnlinkedCommitRow({
+        sha: 'abcdef1234567890',
+        commit: {
+          author: {
+            name: '![](https://evil.example/px) [click](https://evil.example) @nt1r `raw` | pipe\nline2',
+            email: 'bad`<script>@example.com',
+          },
+        },
+      });
+      assert.match(row, /^\| `abcdef1` \| `[^`]+` \| `[^`]+` \|$/, `表格三列均须以行内代码包裹：${row}`);
+      assert.ok(!row.includes('\n'), '表格行不得包含未清理换行符');
+      assert.ok(row.includes('\\|'), '作者名中的管道符须转义防破表');
+      assert.ok(!row.includes('<script>'), '尖括号须转义');
+      assert.equal(sanitizeInlineCell('   '), '(empty)');
+      const longCell = sanitizeInlineCell('a'.repeat(200));
+      assert.ok(
+        longCell.endsWith('...') && longCell.length === 123,
+        `超长字段须截断至 120 字符 + ...：${longCell.length}`,
+      );
+    },
+  );
+
+  addCase('A2: check-commit-authors 仅对同仓 dev -> main 放行，拦截跨仓 fork 冒充', () => {
+    assert.equal(
+      isSameRepoReleaseMergePr({
+        base: { ref: 'main', repo: { full_name: 'nt1r/babylog' } },
+        head: { ref: 'dev', repo: { full_name: 'nt1r/babylog' } },
+      }),
+      true,
+    );
+    assert.equal(
+      isSameRepoReleaseMergePr({
+        base: { ref: 'main', repo: { full_name: 'nt1r/babylog' } },
+        head: { ref: 'dev', repo: { full_name: 'attacker/babylog' } },
+      }),
+      false,
+    );
+  });
+
+  // ===== scripts/release.sh 阶段 1 真实生成正文回归（R1~R2）=====
   addCase('R1: release.sh 阶段 1 生成的完整发版准备 PR 正文（bumpPkg + cutChangelog）零违规零提醒通过', () => {
     const body = renderPrepPrBody({ tag: 'v0.3.0', date: '2026-12-11', bumpPkg: true, cutChangelog: true });
     const res = validatePrBody(body);
@@ -510,7 +601,7 @@ export function runFullSuite(repoRoot = DEFAULT_REPO_ROOT) {
     }
   });
 
-  // ===== R1~R9 正反对抗样本回归（S1~S14）=====
+  // ===== R1~R9 正反对抗样本回归（S1~S17）=====
   const validBody = buildValidPrBody(templateText);
 
   addCase('S1: 合法完整模板（含 CRLF 换行）→ 零违规零提醒通过', () => {
@@ -686,6 +777,54 @@ export function runFullSuite(repoRoot = DEFAULT_REPO_ROOT) {
     const res = validatePrBody(bigBody);
     assert.deepEqual(res.violations, []);
     assert.deepEqual(res.advisories, []);
+  });
+
+  addCase('S14: 行首单行三反引号行内代码（```cmd```）不被误判为未闭合代码块，不吞噬后续段落', () => {
+    const inlineTripleBackticks = buildValidPrBody(templateText, {
+      测试情况: '```pnpm lint:web && pnpm lint:guardrails``` 全部通过。',
+    });
+    const res = validatePrBody(inlineTripleBackticks);
+    assert.deepEqual(res.violations, []);
+    assert.deepEqual(res.advisories, []);
+  });
+
+  addCase('S15: 段尾英文词 fix/close/resolved 紧接下一行 ##/### 标题不跨行误触发 R8', () => {
+    const crossLineHeading = buildValidPrBody(templateText, {
+      变更目的: '完成边界条件 fix',
+      解决方案: '说明已 resolved\n### 补充说明\n具体实现细节。',
+    });
+    const res = validatePrBody(crossLineHeading);
+    assert.deepEqual(res.violations, []);
+    assert.deepEqual(res.advisories, []);
+  });
+
+  addCase('S16: 正文包含 ## constructor / ## toString 标题时不因原型碰撞抛出 TypeError', () => {
+    const protoHeadings = `${validBody}\n\n## constructor\n\n附注\n\n## toString\n\n附注`;
+    const res = validatePrBody(protoHeadings);
+    assert.deepEqual(res.violations, []);
+    assert.deepEqual(res.advisories, []);
+  });
+
+  addCase('S17: Changelog 表格单元格含转义竖线 \\| 不发生列偏移，R7/R8 仍按正确列位校验', () => {
+    const escapedPipeGood = buildValidPrBody(templateText, {
+      Changelog:
+        '| 模块 | Changelog | Related issues |\n|------|-----------|----------------|\n| ci | 修复 `a \\| b` 条件逻辑 | Closes #83 |',
+    });
+    const rGood = validatePrBody(escapedPipeGood);
+    assert.deepEqual(rGood.violations, []);
+
+    const escapedPipeBadR8 = buildValidPrBody(templateText, {
+      Changelog:
+        '| 模块 | Changelog | Related issues |\n|------|-----------|----------------|\n| ci | 修复 `a \\| b` 条件逻辑 | Closes |',
+    });
+    const rBad = validatePrBody(escapedPipeBadR8);
+    assert.ok(rBad.violations.some((v) => v.rule === 'R8-关联issue关键词'));
+
+    const escapedPipeOnlyChar = buildValidPrBody(templateText, {
+      Changelog: '| 模块 | Changelog | Related issues |\n|------|-----------|----------------|\n| ci | \\| | — |',
+    });
+    const rOnly = validatePrBody(escapedPipeOnlyChar);
+    assert.deepEqual(rOnly.violations, []);
   });
 
   /** @type {Array<{ name: string, error: unknown }>} */
