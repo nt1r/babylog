@@ -17,7 +17,7 @@ pnpm dev
 - `pnpm format`：自动格式化前后端代码（有代码修改时先运行）
 - `pnpm lint`：运行全仓静态检查、格式校验与工程门禁（由 `lint:web`、`lint:guardrails`、`lint:go` 组成，详见 `package.json` 与 `scripts/lint-guardrails.sh`）
 - `pnpm check`：运行 TypeScript 类型检查（`tsc --noEmit`）
-- `pnpm test`：运行 Go 后端单元与集成测试（`CGO_ENABLED=0 go test`；并发/事务改动可补跑 `pnpm test:race`）
+- `pnpm test`：运行前后端全部常驻测试（依次执行 `pnpm test:web` Vitest 纯逻辑单测与 `pnpm test:go` Go 后端单元/集成测试；并发/事务改动可补跑 `pnpm test:race`）
 - `pnpm verify`：按快失败顺序执行跨端完整校验（`lint -> check -> test -> build:web`）
 - `pnpm build`：构建前端生产产物并打包单二进制 `bin/babylog`
 - `pnpm hooks:install`：可选启用 `.githooks/pre-commit`，按暂存区改动范围自动触发对应静态检查
@@ -30,9 +30,9 @@ pnpm dev
 
 1. 默认日常开发分支为 `dev`，请从 `dev` 拉取特性或修复分支并将 PR 提交到 `dev`（`main` 用于稳定发布）。分支命名推荐使用变更类型前缀：`feat/`、`fix/`、`docs/`、`refactor/`、`perf/`、`test/`、`chore/`、`ci/`。
 2. 非平凡改动（新功能、架构重构、接口或数据模型变更）开工前先与维护者对齐方向；涉及系统对外行为、接口、认证或数据模型变更时，按 `openspec/` 流程完成变更提案（`proposal.md`、`specs/`、`design.md`、`test-plan.md`、`tasks.md`）再实施代码。
-3. 遵循 [AGENTS.md](./AGENTS.md) 中的测试与验证约束：
-   - 纳入 Git 的自动化测试仅限后端单元测试与集成测试；
-   - 临时验证程序、日志、截图放在系统临时目录，不写入仓库。
+3. 遵循 [AGENTS.md](./AGENTS.md) 与 [docs/testing-guide.md](./docs/testing-guide.md) 中的测试与验证约束：
+   - 纳入 Git 的自动化测试包含后端 Go 单元/集成测试与 `tests/` 下的前端 L1 纯 TS 逻辑单测（严禁引入 DOM 测试框架或将测试文件放入 `src/`）；
+   - 开发期临时 UI 视觉预览入口、日志与截图放在系统临时目录，不写入仓库。
 
 ### 2. 提交格式（Conventional Commits）
 

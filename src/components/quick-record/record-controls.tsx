@@ -1,4 +1,5 @@
 import { useId } from 'react';
+import { stepNumericText } from '@/lib/number';
 
 const STEPPER_BUTTON_CLASS =
   'flex h-10 min-w-13 shrink-0 cursor-pointer items-center justify-center rounded-xl border border-border/75 bg-card px-2.5 text-sm font-medium text-foreground tabular-nums shadow-2xs transition-[color,background-color,border-color,transform] duration-150 outline-none hover:bg-accent hover:text-accent-foreground focus-visible:ring-2 focus-visible:ring-ring/50 active:scale-95';
@@ -40,19 +41,20 @@ export function NumberStepperCard({
   const inputId = useId();
   const isDecimal = precision > 0;
   const spokenUnit = unitAriaLabel ?? unit;
-  const effectiveMin = stepMin ?? min;
 
   function applyStep(direction: -1 | 1) {
-    const trimmed = valueText.trim();
-    const parsed = trimmed ? Number(trimmed) : Number.NaN;
-    // 有限数值先收敛到合法边界 [min, max]，避免越界输入跳回默认值；
-    // 仅当从 >= effectiveMin 向下步进时停在 stepMin，避免手输 < stepMin（如 5 ml）时点减号反而变大。
-    const base = Number.isFinite(parsed) ? Math.max(min, Math.min(max, parsed)) : defaultValue;
-    const factor = 10 ** precision;
-    const rounded = Math.round((base + direction * step) * factor) / factor;
-    const lowerBound = direction === -1 && base >= effectiveMin ? effectiveMin : min;
-    const clamped = Math.max(lowerBound, Math.min(max, rounded));
-    onChange(isDecimal ? clamped.toFixed(precision) : String(Math.round(clamped)));
+    onChange(
+      stepNumericText({
+        valueText,
+        direction,
+        min,
+        stepMin,
+        max,
+        step,
+        defaultValue,
+        precision,
+      }),
+    );
   }
 
   return (

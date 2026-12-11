@@ -7,7 +7,7 @@
  *    - 禁止英文分隔栏、非指令纯英文注释及确定性过程时态词/行首变更叙事前缀。
  * 2. 全部 Go 测试与 Go 工具脚本（backend 下所有 *_test.go 与 scripts/*.go）：
  *    - 禁止英文分隔栏、非指令纯英文注释及确定性过程时态词/行首变更叙事前缀（不强制单测与脚本写 Go Doc，集成测试顶层场景模板由 check-spec-refs.mjs 校验）。
- * 3. 前端业务代码与 Node 脚本（src/ 排除自动生成文件与 components/ui/，含 vite.config.ts 与 scripts/*.mjs）：
+ * 3. 前端业务代码、前端单测与 Node 脚本（src/ 排除自动生成文件与 components/ui/，含 tests/*.ts、vite.config.ts、vitest.config.ts 与 scripts/*.mjs）：
  *    - 禁止英文分隔栏、非指令纯英文注释及确定性过程时态词/行首变更叙事前缀；
  *    - 导出符号紧上方若编写说明注释须使用 JSDoc，避免误用 // 行注释（无注释的导出保持放行）。
  * 4. Shell 脚本与 Git Hooks（scripts/*.sh 与 .githooks/*）：
@@ -356,7 +356,7 @@ function parseCliArgs(argv) {
   return { ok: true, selfTest };
 }
 
-/** 检查前端业务代码与 Node 脚本，返回扫描文件数。 */
+/** 检查前端业务代码、前端配置与 Node 脚本，返回扫描文件数。 */
 function checkTsAndScripts(errors) {
   const uiDir = `${path.join(repoRoot, 'src', 'components', 'ui')}${path.sep}`;
   const routeTree = path.join(repoRoot, 'src', 'routeTree.gen.ts');
@@ -368,7 +368,19 @@ function checkTsAndScripts(errors) {
     ),
     ...walkFiles(path.join(repoRoot, 'scripts'), (f) => f.endsWith('.mjs')),
     path.join(repoRoot, 'vite.config.ts'),
+    path.join(repoRoot, 'vitest.config.ts'),
   ].filter((f) => fs.existsSync(f));
+
+  for (const full of files) {
+    const rel = path.relative(repoRoot, full);
+    inspectTsContent(rel, fs.readFileSync(full, 'utf8'), errors);
+  }
+  return files.length;
+}
+
+/** 检查前端 L1 纯逻辑单测及测试辅助文件（tests/），返回扫描文件数。 */
+function checkTsTests(errors) {
+  const files = walkFiles(path.join(repoRoot, 'tests'), (f) => f.endsWith('.ts') || f.endsWith('.tsx'));
 
   for (const full of files) {
     const rel = path.relative(repoRoot, full);
@@ -423,6 +435,19 @@ function runSelfTest() {
       'export const Fake = 1;',
       '`;',
       'export const real = tpl;',
+    ].join('\n'),
+    passErrors,
+  );
+  inspectTsContent(
+    'tests/ok.test.ts',
+    [
+      "import { describe, expect, it } from 'vitest';",
+      '// 校验步进控件单调性（不反向增大），用例字符串中的英文标识不触发误报。',
+      "describe('stepNumericText', () => {",
+      "  it('handles min < stepMin monotonicity', () => {",
+      "    expect('ok').toBe('ok');",
+      '  });',
+      '});',
     ].join('\n'),
     passErrors,
   );
@@ -481,6 +506,19 @@ function runSelfTest() {
     ].join('\n'),
     failErrors,
   );
+  inspectTsContent(
+    'tests/ok.test.ts',
+    [
+      "import { describe, expect, it } from 'vitest';",
+      '// 校验步进控件单调性（不反向增大），用例字符串中的英文标识不触发误报。',
+      "describe('stepNumericText', () => {",
+      "  it('handles min < stepMin monotonicity', () => {",
+      "    expect('ok').toBe('ok');",
+      '  });',
+      '});',
+    ].join('\n'),
+    passErrors,
+  );
   inspectShellContent(
     'scripts/bad.sh',
     [
@@ -523,6 +561,17 @@ function runSelfTest() {
     ].join('\n'),
     failErrors,
   );
+  inspectTsContent(
+    'tests/bad.test.ts',
+    [
+      '// verify edge case in pure english',
+      'function run() {',
+      '  // 回归：旧逻辑未校验负数。',
+      '  return true;',
+      '}',
+    ].join('\n'),
+    failErrors,
+  );
   const joined = failErrors.join('\n');
   const expectedAssertions = [
     '英文分隔栏',
@@ -543,6 +592,8 @@ function runSelfTest() {
     'scripts/bad.sh:6 - 注释请只描述当前静态事实，避免使用变更叙事前缀（命中 "回归："）',
     'src/bad.ts:10 - 注释请只描述当前静态事实，避免使用变更叙事前缀（命中 "回归："）',
     'src/bad.ts:18 - 注释请只描述当前静态事实，避免使用变更叙事前缀（命中 "回归："）',
+    'tests/bad.test.ts:1 - 检测到纯英文行注释，请统一使用中文说明意图',
+    'tests/bad.test.ts:3 - 注释请只描述当前静态事实，避免使用变更叙事前缀（命中 "回归："）',
   ];
   const missingAssertions = expectedAssertions.filter((needle) => !joined.includes(needle));
   if (missingAssertions.length > 0) {
@@ -567,11 +618,12 @@ const errors = [];
 const goFileCount = checkGoProd(errors);
 const goTestAndScriptCount = checkGoTestsAndScripts(errors);
 const tsFileCount = checkTsAndScripts(errors);
+const tsTestCount = checkTsTests(errors);
 const shellFileCount = checkShellScripts(errors);
 
-if (goFileCount === 0 || goTestAndScriptCount === 0 || tsFileCount === 0 || shellFileCount === 0) {
+if (goFileCount === 0 || goTestAndScriptCount === 0 || tsFileCount === 0 || tsTestCount === 0 || shellFileCount === 0) {
   console.error(
-    `中文注释门禁异常：扫描到的目标文件为空（Go=${goFileCount}, GoTests+Scripts=${goTestAndScriptCount}, TS/JS=${tsFileCount}, Shell=${shellFileCount}），请检查目录路径`,
+    `中文注释门禁异常：扫描到的目标文件为空（Go=${goFileCount}, GoTests+Scripts=${goTestAndScriptCount}, TS/JS=${tsFileCount}, TSTests=${tsTestCount}, Shell=${shellFileCount}），请检查目录路径`,
   );
   process.exit(1);
 }
@@ -585,5 +637,5 @@ if (errors.length > 0) {
 }
 
 console.log(
-  `check-comments: ok (${goFileCount} Go / ${goTestAndScriptCount} Go tests+scripts / ${tsFileCount} TS+JS / ${shellFileCount} Shell files)`,
+  `check-comments: ok (${goFileCount} Go / ${goTestAndScriptCount} Go tests+scripts / ${tsFileCount} TS+JS / ${tsTestCount} TS tests / ${shellFileCount} Shell files)`,
 );
