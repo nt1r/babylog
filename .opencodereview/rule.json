@@ -38,7 +38,7 @@
     },
     {
       "path": "tests/**/*.test.ts",
-      "rule": "这是 BabyLog 前端 L1 Vitest 纯 TypeScript 逻辑单元测试（纯 Node 环境，不含 DOM）。本项目规则优先于合并的系统规则；Biome 格式与类型检查已由 pnpm lint / pnpm check 保障，不要重复报告（本路径未纳入 check-comments.mjs 前仍须把关反历史叙事中文注释）。重点检查纯逻辑测试可信度：\n1. 严格纯 Node 逻辑边界：禁止引入 jsdom、happy-dom、@testing-library/* 或依赖 window/document 等浏览器 DOM API，不得写成组件渲染测试。\n2. 领域不变量与断言可信度：断言须验证具体业务/数学不变量（如三态空值序列化、步进单调性、月龄/曲线计算、自然日去重、浮层槽位锁归属），覆盖正常、边界与负向输入；禁止照抄被测实现逻辑或其当下返回值作为期望，拦截反向断言、仅 toBeDefined/toBeTruthy 的弱断言及静默跳过分支。\n3. 隔离与确定性：用例间不得共享未重置的可变状态（含 Zustand Store 状态与全局 Spy/时钟），不得依赖宿主机当前日期或本地时区导致跨环境漂移。\n4. 语境级历史叙事注释：拦截语义级旧缺陷经过、与当前断言不符的过时说明及纯复述代码的无增量注释。",
+      "rule": "这是 BabyLog 前端 L1 Vitest 纯 TypeScript 逻辑单元测试（纯 Node 环境，不含 DOM）。本项目规则优先于合并的系统规则；Biome 格式、机械注释格式、纯 Node 环境与禁用 DOM 测试依赖边界及类型检查已由 pnpm lint / pnpm check 保障，不要重复报告。重点检查纯逻辑测试可信度：\n1. 严格纯 Node 逻辑边界：禁止引入 jsdom、happy-dom、@testing-library/* 或依赖 window/document 等浏览器 DOM API，不得写成组件渲染测试。\n2. 领域不变量与断言可信度：断言须验证具体业务/数学不变量（如三态空值序列化、步进单调性、月龄/曲线计算、自然日去重、浮层槽位锁归属），覆盖正常、边界与负向输入；禁止照抄被测实现逻辑或其当下返回值作为期望，拦截反向断言、仅 toBeDefined/toBeTruthy 的弱断言及静默跳过分支。\n3. 隔离与确定性：用例间不得共享未重置的可变状态（含 Zustand Store 状态与全局 Spy/时钟），不得依赖宿主机当前日期或本地时区导致跨环境漂移。\n4. 语境级历史叙事注释：拦截语义级旧缺陷经过、与当前断言不符的过时说明及纯复述代码的无增量注释。",
       "merge_system_rule": true
     },
     {

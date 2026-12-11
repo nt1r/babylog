@@ -35,6 +35,9 @@ jobs:
       - name: Typecheck
         run: pnpm check
 
+      - name: Unit tests (Vitest)
+        run: pnpm test:web
+
       - name: Build frontend static assets
         run: pnpm build:web
 

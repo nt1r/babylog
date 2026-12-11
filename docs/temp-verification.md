@@ -1,31 +1,8 @@
-# 前端临时验证说明
+# 前端免登录 UI 视觉自查指南
 
-根据 `AGENTS.md`，纳入 Git 的自动化测试仅限后端 Go 测试；前端纯逻辑（codec、视图模型、列表聚合等）通过系统临时目录（`$TMPDIR`）执行 `in-process` 断言验证，任务结束立即清理。编辑完前后端代码后建议先执行 `pnpm format`，再运行 `pnpm verify`（按快失败顺序依次执行 `lint -> check -> test -> build:web`），避免慢测试排在毫秒级静态门禁之前。
+前端纯 TypeScript 逻辑（codec、工具函数、状态机与可脱离 DOM 的 Store）统一在根目录 `tests/` 维护常驻 Vitest 单测并通过 `pnpm test:web` 运行（规范见 [testing-guide.md](testing-guide.md)）；本文件专职说明**开发期免登录 UI 视觉预览与无头截屏自查（`pnpm verify:ui`）**。编辑完代码后请先执行 `pnpm format`，再按 `AGENTS.md` 任务分流矩阵运行对应检查或完整 `pnpm verify`（按快失败顺序依次执行 `lint -> check -> test -> build:web`）。
 
-## 在 `$TMPDIR` 下加载工作区 TS 模块（推荐 `pnpm verify:ts`）
-
-由于临时脚本位于 Git 工作区之外，直接用 `node` 执行无法解析 TypeScript 与 `@/` 路径别名。使用仓库内置的轻量运行器 `pnpm verify:ts`（[scripts/run-ts-check.mjs](../scripts/run-ts-check.mjs)）可自动托管 Vite `ssrLoadModule` 生命周期并在结束后关闭服务；脚本开头务必启用 `set -euo pipefail` 与 `trap`，防止前置步骤失败后残留临时文件：
-
-```bash
-set -euo pipefail
-[ -d node_modules ] || pnpm install --frozen-lockfile
-TMP_TEST="${TMPDIR:-/tmp}/verify-frontend-$$.mts"
-trap 'rm -f "$TMP_TEST"' EXIT
-
-cat <<'EOF' > "$TMP_TEST"
-import assert from 'node:assert/strict';
-import { useOverlayStore } from '@/stores/overlays';
-
-assert.equal(useOverlayStore.getState().active, null);
-console.log('verify ok');
-EOF
-
-pnpm verify:ts "$TMP_TEST"
-```
-
-如需在异步 `export default async function ({ load })` 中按需动态加载模块，`pnpm verify:ts` 也会自动注入 `load('/src/...')` 助手并在 `finally` 中关闭 Vite 服务。对日期、区间与上下界钳位类纯函数，断言须直接校验**领域不变量**（如 `1 <= durationMin <= 1440`、`<= maxDate`）并逐条对照 `design.md` 边界，避免把刚写出的实现返回值照抄为期望值。
-
-## 免登录隔离 UI 组件视觉预览（推荐 `pnpm verify:ui`）
+## 免登录隔离 UI 组件视觉预览（`pnpm verify:ui`）
 
 仅在**新建完整页面**或**大幅调整布局、留白、字号与主题配色**时按需执行（日常文案修正或局部小改跳过即可）。无需启动 Go 后端或登录：在 `$TMPDIR` 中写入 `preview.tsx`，通过内置运行器 `pnpm verify:ui`（[scripts/run-ui-preview.mjs](../scripts/run-ui-preview.mjs)）即可经由 Vite 虚拟模块 `/src/__temp_preview__.tsx` 复用工作区 `@/` 别名与 Tailwind v4，自动探测本机 Chrome/Chromium 批量输出移动/桌面亮暗态 4 张截图并在退出前关闭服务：
 
@@ -93,4 +70,4 @@ const router = createRouter({ routeTree, history: createMemoryHistory({ initialE
 ## 约束提醒
 
 - 始终在 `finally` 或信号处理中关闭 Vite server，并在退出前清理系统临时目录中的所有脚本与截图。
-- 不将具体验证用例脚本、截图或 Mock 预览入口写入仓库、`.gitignore` 目录或 CI（仅保留通用运行器 `pnpm verify:ts` 与 `pnpm verify:ui`）。
+- 不将具体预览入口脚本、截图或 Mock 页面写入仓库、`.gitignore` 目录或 CI（仅保留通用运行器 `pnpm verify:ui`）。

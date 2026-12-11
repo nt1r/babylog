@@ -206,23 +206,100 @@ if grep -rnE ',[[:space:]]*_[[:space:]]*:?=.*\.CookiePair\(' backend/internal/in
   exit 1
 fi
 
-# 11. 测试与临时验证产物防误提交门禁（前端不保留常驻自动化测试，临时预览与 SQLite 文件严禁入仓）
+# 11. 测试目录隔离、纯 Node 边界与临时验证产物防误提交门禁（前端常驻单测仅限 tests/**/*.test.ts，禁止 DOM 测试依赖）
 bad_frontend_tests=$(find src -type f \( -name '*.test.ts' -o -name '*.test.tsx' -o -name '*.spec.ts' -o -name '*.spec.tsx' -o -name '*.test.js' -o -name '*.spec.js' -o -name '*__temp_preview__*' \) -o -type d -name '__tests__')
 if [ -n "$bad_frontend_tests" ]; then
-  printf 'Disallowed frontend test or temporary preview artifacts found under src/ (use system temp dir per docs/temp-verification.md):\n%s\n' "$bad_frontend_tests" >&2
+  printf 'Disallowed frontend test or temporary preview artifacts found under src/ (place unit tests under tests/ per docs/testing-guide.md):\n%s\n' "$bad_frontend_tests" >&2
   exit 1
 fi
 
-bad_src_sqlite=$(find src backend scripts -type f \( -name '*.sqlite' -o -name '*.sqlite-wal' -o -name '*.sqlite-shm' \))
+stray_frontend_tests=$(find . \
+  \( -path './.git' -o -path './node_modules' -o -path './dist' -o -path './bin' -o -path './backend' -o -path './data' -o -path './tests' \) -prune \
+  -o \( -type f \( -name '*.test.ts' -o -name '*.test.tsx' -o -name '*.spec.ts' -o -name '*.spec.tsx' -o -name '*.test.js' -o -name '*.spec.js' -o -name '*__temp_preview__*' \) -o -type d -name '__tests__' \) -print)
+if [ -n "$stray_frontend_tests" ]; then
+  printf 'Stray frontend test or temporary preview files found outside tests/ (move unit tests under tests/ or clean up temp files):\n%s\n' "$stray_frontend_tests" >&2
+  exit 1
+fi
+
+if [ -d tests ]; then
+  bad_tests_dir=$(find tests -type f \( -name '*.tsx' -o -name '*.jsx' -o -name '*.spec.*' -o -name '*.js' -o -name '*.mjs' -o -name '*.cjs' -o -name '*__temp_preview__*' \) -o -type d -name '__tests__')
+  if [ -n "$bad_tests_dir" ]; then
+    printf 'Disallowed file types found under tests/ (only pure TypeScript *.test.ts and helper *.ts are allowed):\n%s\n' "$bad_tests_dir" >&2
+    exit 1
+  fi
+fi
+
+set -- src backend scripts
+if [ -d tests ]; then
+  set -- "$@" tests
+fi
+bad_src_sqlite=$(find "$@" -type f \( -name '*.sqlite' -o -name '*.sqlite-wal' -o -name '*.sqlite-shm' \))
 if [ -n "$bad_src_sqlite" ]; then
-  printf 'SQLite database files must not reside under src/, backend/, or scripts/:\n%s\n' "$bad_src_sqlite" >&2
+  printf 'SQLite database files must not reside under src/, backend/, scripts/, or tests/:\n%s\n' "$bad_src_sqlite" >&2
   exit 1
 fi
 
 if command -v git >/dev/null 2>&1 && git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-  tracked_disallowed=$(git ls-files -- '*.sqlite' '*.sqlite-wal' '*.sqlite-shm' '*__temp_preview__*' '*.test.ts' '*.test.tsx' '*.spec.ts' '*.spec.tsx' '*.test.js' '*.spec.js')
-  if [ -n "$tracked_disallowed" ]; then
-    printf 'Disallowed SQLite, frontend test, or temporary preview files must not be tracked by Git:\n%s\n' "$tracked_disallowed" >&2
+  tracked_disallowed=$(git ls-files -- '*.sqlite' '*.sqlite-wal' '*.sqlite-shm' '*__temp_preview__*' '*.test.tsx' '*.spec.ts' '*.spec.tsx' '*.test.js' '*.spec.js')
+  tracked_stray_test_ts=$(git ls-files -- '*.test.ts' | awk '!/^tests\//')
+  if [ -n "$tracked_disallowed" ] || [ -n "$tracked_stray_test_ts" ]; then
+    printf 'Disallowed SQLite, stray frontend test, or temporary preview files must not be tracked by Git:\n%s\n%s\n' "$tracked_disallowed" "$tracked_stray_test_ts" >&2
     exit 1
   fi
 fi
+
+# 11.1 前端 L1 单测纯 Node 边界门禁：禁止引入 jsdom / happy-dom / @testing-library/* 或非 node 的 @vitest-environment 覆写
+node -e '
+const fs = require("node:fs");
+const path = require("node:path");
+
+const bad = [];
+const bannedPkgRe = /^(?:jsdom|happy-dom|@testing-library\/)/;
+const bannedSpecifierRe = /(?:from\s+|import\s+|import\s*\(\s*|require\s*\(\s*|vi\.mock\s*\(\s*)["\x27](?:jsdom|happy-dom|@testing-library\/)/;
+const badEnvDirectiveRe = /@vitest-environment\s+(?!node\b)[\w-]+/i;
+
+const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+for (const section of ["dependencies", "devDependencies", "optionalDependencies", "peerDependencies"]) {
+  for (const name of Object.keys(pkg[section] ?? {})) {
+    if (bannedPkgRe.test(name)) {
+      bad.push("package.json " + section + "." + name + " is disallowed (pure Node logic tests only)");
+    }
+  }
+}
+
+if (!fs.existsSync("vitest.config.ts")) {
+  bad.push("vitest.config.ts is missing");
+} else {
+  const cfg = fs.readFileSync("vitest.config.ts", "utf8");
+  if (!/environment\s*:\s*["\x27]node["\x27]/.test(cfg)) {
+    bad.push("vitest.config.ts must explicitly pin environment: \"node\"");
+  }
+  if (/environment\s*:\s*["\x27](?:jsdom|happy-dom)["\x27]/.test(cfg) || bannedSpecifierRe.test(cfg)) {
+    bad.push("vitest.config.ts must not reference jsdom, happy-dom, or @testing-library/*");
+  }
+}
+
+function walkTests(dir) {
+  if (!fs.existsSync(dir)) return;
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      walkTests(full);
+    } else if (entry.isFile() && /\.(?:ts|mts|js|mjs)$/.test(entry.name)) {
+      const content = fs.readFileSync(full, "utf8");
+      if (bannedSpecifierRe.test(content)) {
+        bad.push(full + ": disallowed DOM testing import (jsdom / happy-dom / @testing-library/*)");
+      }
+      if (badEnvDirectiveRe.test(content)) {
+        bad.push(full + ": disallowed @vitest-environment override (must stay pure node)");
+      }
+    }
+  }
+}
+walkTests("tests");
+
+if (bad.length > 0) {
+  console.error("Frontend pure-Node Vitest boundary violated:\n  " + bad.join("\n  "));
+  process.exit(1);
+}
+'

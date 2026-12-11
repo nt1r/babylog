@@ -1,23 +1,39 @@
 # BabyLog 测试体系与编写指南
 
-本文档是 BabyLog 测试分层、编写规范、环境隔离、数据生成、中文场景注释模板与 OpenSpec 场景追溯的单一权威指南，适用于常驻后端测试、临时验证及 OpenSpec `test-plan.md`。
+本文档是 BabyLog 测试分层、编写规范、环境隔离、数据生成、中文场景注释模板与 OpenSpec 场景追溯的单一权威指南，适用于常驻后端 Go 测试、前端 L1 纯逻辑单测、开发期临时 UI 视觉预览及 OpenSpec `test-plan.md`。
 
 ## 1. 测试范围与边界
 
-- **纳入 Git 的常驻自动化测试仅限后端 Go 测试**（单元测试、API 集成测试与 CLI 进程测试），直接纳入默认 `pnpm test` 与 CI，运行总耗时控制在数秒内。
-- **前端不维护常驻自动化 UI 测试**：UI 视觉与交互验收归维护者手动验证；开发期前端纯 TS 逻辑断言与免登录视觉预览统一在系统临时目录（`$TMPDIR`）执行并立即清理，操作手册见 [temp-verification.md](temp-verification.md)。
-- **零第三方测试依赖与零生产代码侵入**：仅使用 Go 标准库 `testing`、`net/http/httptest`、`t.TempDir()` 与项目既有依赖注入能力（`httpapi.Options`、`WithClock`），不向 `backend/go.mod` 引入测试框架，不为测试新增生产抽象或修改生产接口语义。
+- **纳入 Git 的常驻自动化测试包含两类**：
+  1. **后端 Go 测试**（纯单元测试、底层持久化专项、API 全链路集成测试与 CLI 进程测试），经 `pnpm test:go` 运行；
+  2. **前端 L1 纯 TS 逻辑单元测试**（位于根目录 `tests/`，基于精确版本固定的 `vitest`，严格运行在纯 `node` 环境），经 `pnpm test:web` 运行。
+  两者共同纳入默认 `pnpm test`（`pnpm test:web && pnpm test:go`）与 CI，运行总耗时控制在数秒内。
+- **严守前端纯逻辑边界，不维护常驻 DOM / 组件渲染测试**：
+  - `src/` 目录严禁出现 `*.test.*`、`*.spec.*` 或 `__tests__/`；前端单测统一隔离在 `tests/**/*.test.ts`（共用纯 TS 夹具放 `tests/helpers/`）；
+  - 严禁在 `package.json`、`vitest.config.ts` 或 `tests/` 中引入 `jsdom`、`happy-dom`、`@testing-library/*` 或非 `node` 的 `@vitest-environment` 覆写（由 `scripts/lint-guardrails.sh` §11 自动拦截）；
+  - UI 视觉与交互验收仍归维护者手动验证；开发期免登录视觉预览统一在系统临时目录（`$TMPDIR`）经 `pnpm verify:ui` 执行并立即清理，操作手册见 [temp-verification.md](temp-verification.md)。
+- **浏览器 L4 E2E 测试（预留层级）**：当前阶段不引入 Playwright 等浏览器端到端自动化测试，保留为后续按需扩展的预留层级。
+- **零 Go 第三方测试依赖与克制生产代码侵入**：后端仅使用 Go 标准库 `testing`、`net/http/httptest`、`t.TempDir()` 与项目既有依赖注入能力（`httpapi.Options`、`WithClock`）；前端不为测试制造未在 `src/` 消费的死导出（`scripts/check-unused-exports.mjs` 仅扫描 `src/`），仅允许抽离真正被生产组件复用的纯计算函数。
 
-## 2. 后端测试分层定位（Testing Trophy）
+## 2. 测试分层定位（Testing Trophy）
 
-避免在 Store 层与 HTTP 层重复验证同一套业务规则，四类测试各司其职：
+避免在不同层级重复验证同一套业务规则，各层测试各司其职：
 
 | 层级 | 位置 | 职责范围 |
 | --- | --- | --- |
-| **1. 纯单元测试（无 DB/IO）** | `backend/internal/<domain>/*_test.go` | 高密度输入校验表驱动、时区与跨午夜切分算法、疫苗月龄钳位与 7 态提醒边界、内置目录完整性、环境变量加载、纯累加函数。 |
-| **2. 底层持久化/基础设施专项** | `backend/internal/<domain>/store_test.go`（极少量） | 仅覆盖 HTTP 层无法直接表达的底层不变量：SQLite 目录 `0700`/文件 `0600` 权限与 WAL 模式、旧版 Node.js scrypt 哈希兼容、`ReadWindow` 底层窗口边界与多 `babyID` 隔离等。常规 CRUD、筛选与业务流不在此层重复测试。 |
-| **3. API 全链路集成测试（核心主力）** | `backend/internal/integration/*_test.go` | 以黑盒 App 视角经真实 `httpapi.NewRouter` + 独立临时 SQLite 验证全部 OpenSpec Given-When-Then 业务流程、跨模块真实使用闭环、并发唯一键、事务原子回滚、权限/建档门禁、安全中间件及落库终态。 |
-| **4. CLI 与进程集成测试** | `backend/cmd/babylog/cli_test.go` | 验证真实编译产物的 `admin init`、`serve` 监听、重启持久化与 `SIGTERM` 优雅退出、`version` 输出。 |
+| **L1 前端纯 TS 逻辑单测（纯 Node，无 DOM）** | `tests/{lib,codecs,stores}/*.test.ts` | 业务表单 codec（默认值、DTO 回填、校验边界、三态空值序列化）、Entry Guard 告警解析与格式化、WHO 生长曲线与自然日去重、日期解析与数值步进单调性、疫苗状态/日历与 `.ics` 生成、一键直记状态机及可脱离 DOM 的核心 Zustand Store（如浮层槽位锁与切娃联动）。 |
+| **L1 后端 Go 纯单元测试（无 DB/IO）** | `backend/internal/<domain>/*_test.go` | 高密度输入校验表驱动、时区与跨午夜切分算法、疫苗月龄钳位与 7 态提醒边界、内置目录完整性、环境变量加载、纯累加函数。 |
+| **L2 底层持久化/基础设施专项** | `backend/internal/<domain>/store_test.go`（极少量） | 仅覆盖 HTTP 层无法直接表达的底层不变量：SQLite 目录 `0700`/文件 `0600` 权限与 WAL 模式、旧版 Node.js scrypt 哈希兼容、`ReadWindow` 底层窗口边界与多 `babyID` 隔离等。常规 CRUD、筛选与业务流不在此层重复测试。 |
+| **L2 API 全链路集成测试（核心主力）** | `backend/internal/integration/*_test.go` | 以黑盒 App 视角经真实 `httpapi.NewRouter` + 独立临时 SQLite 验证全部 OpenSpec Given-When-Then 业务流程、跨模块真实使用闭环、并发唯一键、事务原子回滚、权限/建档门禁、安全中间件及落库终态。 |
+| **L3 CLI 与进程集成测试** | `backend/cmd/babylog/cli_test.go` | 验证真实编译产物的 `admin init`、`serve` 监听、重启持久化与 `SIGTERM` 优雅退出、`version` 输出。 |
+| **L4 浏览器 E2E 测试（预留）** | — | 当前阶段暂不实施，预留层级；UI 视觉与交互通过维护者手动验收及 `pnpm verify:ui` 保障。 |
+
+### 前端 L1 单测编写约定（`tests/`）
+
+- **独立配置与显式导入**：由独立 [vitest.config.ts](../vitest.config.ts) 驱动（显式锁定 `environment: 'node'` 与 `resolve: { tsconfigPaths: true }`，不复用挂载了 React/Router/Tailwind 插件链的 `vite.config.ts`）；测试文件统一显式 `import { describe, expect, it, vi } from 'vitest'`，不启用全局注入以免污染 `src/` 类型环境。
+- **按职责分目录**：`tests/lib/`（对应 `src/lib/`）、`tests/codecs/`（对应特性表单 `*-codec.ts` 与 `quick-record/codecs/*`）、`tests/stores/`（对应 `src/stores/`），多文件复用的纯 TS 夹具放 `tests/helpers/`。
+- **断言领域不变量与时区无关**：围绕真实业务边界（如 `1 <= durationMin <= 1440`、`min < stepMin` 步进单调性、三态空值省略 vs 清空、`75 octets` UTF-8 折行、锁槽位归属）编写正常、边界与负向断言；涉及本地时间的用例须使用本地日期构造往返校验并配合 `vi.useFakeTimers()` 固定时钟，确保在 `TZ=UTC` 与 `TZ=Asia/Shanghai` 下结果完全一致。
+- **状态隔离与中文注释**：含 Zustand Store、模块 Spy 或假时钟的测试必须在 `beforeEach` / `afterEach` 中复位状态；`tests/` 与 `vitest.config.ts` 已纳入 `pnpm check`、Biome 与 `scripts/check-comments.mjs` 静态校验，注释统一使用简洁中文并严守反历史叙事规范。
 
 ## 3. 断言、时间与造数红线
 
@@ -138,30 +154,37 @@
 ## 6. 环境隔离与数据清理
 
 - **后端测试**：`NewTestApp(t, ...)` 为每个用例在 `t.TempDir()` 下创建全新目录并执行 `database.Open` 完整迁移，内建路径防呆断言确保数据库位于系统临时目录、绝不触碰项目根目录 `data/`；通过 `t.Cleanup` 按逆序先关闭 `httptest.Server` 再关闭 SQLite 连接，测试结束由 Go 自动递归清理临时目录。
-- **前端临时验证**：临时脚本、预览入口与截图必须放在仓库外的 `mktemp -d "${TMPDIR:-/tmp}/babylog-verify.XXXXXX"`，使用 `trap 'rm -rf "$TMP_DIR"' EXIT` 与 `finally` 关闭服务并删除临时工件，不写入仓库、`.gitignore` 目录或 CI。`scripts/lint-guardrails.sh` 会静态拦截 `src/` 下的前端测试文件、`*__temp_preview__*` 及误入源码或 Git 索引的 `*.sqlite*` 文件。
+- **前端 L1 单测**：纯内存 Node 进程执行，零磁盘数据库与浏览器依赖；用例间通过 `beforeEach` / `afterEach` 复位 Zustand Store、`vi.useRealTimers()` 与 Spy 状态，严禁依赖宿主机当前日期或单一时区。
+- **前端临时视觉预览**：临时预览入口与截图必须放在仓库外的 `mktemp -d "${TMPDIR:-/tmp}/babylog-ui-preview.XXXXXX"`，审视后立即清理，不写入仓库、`.gitignore` 目录或 CI。`scripts/lint-guardrails.sh` 会静态放行 `tests/**/*.test.ts`（及 `tests/` 下纯 TS 辅助模块），同时拦截 `src/` 与非 `tests/` 目录下的游离前端测试文件、`*__temp_preview__*`、违禁 DOM 测试依赖（`jsdom`/`happy-dom`/`@testing-library/*`）及误入源码或 Git 索引的 `*.sqlite*` 文件。
 
 ## 7. OpenSpec `test-plan.md` 联动规范
 
 编写 OpenSpec 变更的 `test-plan.md` 与执行 `apply` 验收时遵守：
 
-- **Unit Tests**：仅列出纯计算、校验规则、状态机或底层不变量用例；若本次变更属于常规接口编排或 CRUD，无新增纯算法时写 `None` 并说明原因，不为普通 CRUD 重复新增 `store_test.go`。
+- **Unit Tests**：列出纯计算、校验规则、状态机、表单 codec、核心 Store 或底层不变量用例——同时涵盖后端 `backend/internal/<domain>/*_test.go` 与前端 `tests/{lib,codecs,stores}/*.test.ts`；若本次变更仅涉及常规接口编排、简单 CRUD 或纯样式调整，无新增纯逻辑时写 `None` 并说明原因，不为普通 CRUD 重复新增 `store_test.go`。
 - **Integration Tests**：直接映射到 `backend/internal/integration/<capability>_test.go`（或 `cross_module_journeys_test.go`），明确引用的 `capability / requirement / scenario`、使用的 `Scenario` 前置数据、真实 HTTP 请求与落库回读断言。
-- **审查核对**：勾选含测试的 task 前，逐条比对 `test-plan.md` 与 `Spec:` 注释及断言实现，确认断言来自真实写入数据而非冷启动兜底值。
+- **审查核对**：勾选含测试的 task 前，逐条比对 `test-plan.md` 与测试实现（后端含 `Spec:` 注释与真实写入回读断言，前端含边界与负向输入断言），确认无空洞兜底断言。
 
 ## 8. 常用验证命令
 
 ```bash
-# 运行全部后端单测与集成测试（默认静默输出，无缓存验证可加 -count=1）
+# 运行前后端全部常驻测试（依次执行前端 Vitest 纯逻辑单测 + 后端 Go 单测与集成测试）
 pnpm test
+
+# 仅运行前端 L1 Vitest 纯逻辑单测（纯 Node 环境，约 1 秒完成）
+pnpm test:web
+
+# 仅运行后端 Go 单元与集成测试（默认静默输出，无缓存验证可加 -count=1）
+pnpm test:go
 
 # 仅运行后端 API 集成测试（按需传 -v / -run 查看明细）
 pnpm test:integration
 cd backend && CGO_ENABLED=0 go test -v -run TestAuthLoginRestoreAndLogoutClosedLoop ./internal/integration/...
 
-# 运行集成测试与 CLI 进程测试竞态检测（需本机支持 CGO，CI 默认执行）
+# 运行后端集成测试与 CLI 进程测试竞态检测（需本机支持 CGO，CI 默认执行）
 pnpm test:race
 
-# 全仓静态检查（含 staticcheck、Spec 引用与模板校验、中文注释门禁与 OpenSpec 校验）与类型检查
+# 全仓静态检查（含 Biome、静态门禁、staticcheck、Spec 引用、中文注释门禁与 OpenSpec 校验）与类型检查
 pnpm lint && pnpm check
 
 # 可选：启用本地 Git pre-commit 门禁钩子

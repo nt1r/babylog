@@ -31,9 +31,10 @@
     "check": "tsc --noEmit",
     "audit:api": "node scripts/audit-api-contract.mjs",
     "verify": "pnpm lint && pnpm check && pnpm test && pnpm build:web",
-    "verify:ts": "node scripts/run-ts-check.mjs",
     "verify:ui": "node scripts/run-ui-preview.mjs",
-    "test": "sh ./scripts/test-go.sh",
+    "test": "pnpm test:web && pnpm test:go",
+    "test:web": "vitest run",
+    "test:go": "sh ./scripts/test-go.sh",
     "test:verbose": "sh ./scripts/test-go.sh --verbose",
     "test:integration": "sh ./scripts/test-go.sh --integration",
     "test:race": "sh ./scripts/test-go.sh --race",
@@ -73,6 +74,7 @@
     "concurrently": "10.0.7",
     "shadcn": "4.23.1",
     "typescript": "7.0.2",
-    "vite": "8.4.1"
+    "vite": "8.4.1",
+    "vitest": "5.1.2"
   }
 }
