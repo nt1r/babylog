@@ -43,7 +43,7 @@ RUN --mount=type=cache,id=go-build-${TARGETOS}-${TARGETARCH},target=/root/.cache
     ./cmd/babylog
 
 # Stage 3: 最小非 root 运行镜像
-FROM alpine:3.24
+FROM alpine:3.25
 
 ARG VERSION=dev
 ARG COMMIT=unknown
