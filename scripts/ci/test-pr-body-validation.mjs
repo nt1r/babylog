@@ -33,6 +33,27 @@ const CHECKBOX_SECTION_SNAPSHOT = {
   提交前确认: 10,
 };
 
+/** 从 `pr-validation.yml` 源码提取 `check-commit-authors` 作业的纯核心助手源码供 vm 加载。 */
+export function extractAuthorCheckCoreSource(ymlSource) {
+  const jobBody = extractJobBlock(ymlSource, 'check-commit-authors');
+  const script = extractStepBlock(jobBody, 'Check commit authors linked to GitHub', 'script');
+  const wrapIdx = script.indexOf(WRAP_MARKER);
+  assert.notEqual(wrapIdx, -1, `check-commit-authors 脚本缺少分节横幅：${WRAP_MARKER}`);
+  const corePart = script.slice(0, wrapIdx).replace(/\s+$/, '\n');
+  return `${corePart}module.exports = { isSameRepoReleaseMergePr, sanitizeInlineCell, formatUnlinkedCommitRow };\n`;
+}
+
+/** 在隔离 vm 上下文中加载 `check-commit-authors` 生产核心助手。 */
+export function loadExtractedAuthorCheckCore(coreSource) {
+  const target = { exports: {} };
+  vm.runInNewContext(
+    coreSource,
+    { module: target, exports: target.exports },
+    { filename: 'pr-validation.yml (check-commit-authors inline JS)' },
+  );
+  return target.exports;
+}
+
 /** 从 `pr-validation.yml` 源码提取 `validate-pr-body` 作业的完整 inline JS 脚本。 */
 export function extractPrBodyInlineScript(ymlSource) {
   const jobBody = extractJobBlock(ymlSource, 'validate-pr-body');
@@ -143,7 +164,7 @@ function fillTemplateSections(templateText, overrides) {
 
   for (const line of lines) {
     if (!fenceChar) {
-      const open = line.match(/^\s*(`{3,}|~{3,})/);
+      const open = line.match(/^\s*(`{3,})[^`]*$/) || line.match(/^\s*(~{3,}).*$/);
       if (open) {
         fenceChar = open[1][0];
         fenceLen = open[1].length;
@@ -271,6 +292,9 @@ export function runFullSuite(repoRoot = DEFAULT_REPO_ROOT) {
 
   const coreSource = extractPrBodyCoreSource(ymlSource);
   const { validatePrBody, evaluatePrBodyExemption } = loadExtractedPrBodyCore(coreSource);
+  const authorCoreSource = extractAuthorCheckCoreSource(ymlSource);
+  const { isSameRepoReleaseMergePr, sanitizeInlineCell, formatUnlinkedCommitRow } =
+    loadExtractedAuthorCheckCore(authorCoreSource);
 
   /** @type {Array<{ name: string, fn: () => void }>} */
   const cases = [];
@@ -441,7 +465,7 @@ export function runFullSuite(repoRoot = DEFAULT_REPO_ROOT) {
     assert.deepEqual(res.advisories, [], CONTRACT_HINT);
   });
 
-  // ===== 豁免与安全隔离回归（E1~E6，直接执行从 yml 提取的 evaluatePrBodyExemption）=====
+  // ===== 豁免与安全隔离回归（E1~E5，直接执行从 yml 提取的 evaluatePrBodyExemption）=====
   addCase('E1: dependabot[bot] 发起的 PR 在 Validate PR body 中显式放行', () => {
     const res = evaluatePrBodyExemption({
       user: { login: 'dependabot[bot]' },
@@ -491,7 +515,50 @@ export function runFullSuite(repoRoot = DEFAULT_REPO_ROOT) {
     }
   });
 
-  // ===== scripts/release.sh 阶段 1 真实生成正文回归（R1~R3）=====
+  // ===== 提交作者校验核心安全回归（A1~A2，直接执行从 yml 提取的 check-commit-authors 核心）=====
+  addCase(
+    'A1: check-commit-authors 表格渲染以行内代码隔离作者名与邮箱，防 Markdown/图片/@mention 注入与超长撑破',
+    () => {
+      const row = formatUnlinkedCommitRow({
+        sha: 'abcdef1234567890',
+        commit: {
+          author: {
+            name: '![](https://evil.example/px) [click](https://evil.example) @nt1r `raw` | pipe\nline2',
+            email: 'bad`<script>@example.com',
+          },
+        },
+      });
+      assert.match(row, /^\| `abcdef1` \| `[^`]+` \| `[^`]+` \|$/, `表格三列均须以行内代码包裹：${row}`);
+      assert.ok(!row.includes('\n'), '表格行不得包含未清理换行符');
+      assert.ok(row.includes('\\|'), '作者名中的管道符须转义防破表');
+      assert.ok(!row.includes('<script>'), '尖括号须转义');
+      assert.equal(sanitizeInlineCell('   '), '(empty)');
+      const longCell = sanitizeInlineCell('a'.repeat(200));
+      assert.ok(
+        longCell.endsWith('...') && longCell.length === 123,
+        `超长字段须截断至 120 字符 + ...：${longCell.length}`,
+      );
+    },
+  );
+
+  addCase('A2: check-commit-authors 仅对同仓 dev -> main 放行，拦截跨仓 fork 冒充', () => {
+    assert.equal(
+      isSameRepoReleaseMergePr({
+        base: { ref: 'main', repo: { full_name: 'nt1r/babylog' } },
+        head: { ref: 'dev', repo: { full_name: 'nt1r/babylog' } },
+      }),
+      true,
+    );
+    assert.equal(
+      isSameRepoReleaseMergePr({
+        base: { ref: 'main', repo: { full_name: 'nt1r/babylog' } },
+        head: { ref: 'dev', repo: { full_name: 'attacker/babylog' } },
+      }),
+      false,
+    );
+  });
+
+  // ===== scripts/release.sh 阶段 1 真实生成正文回归（R1~R2）=====
   addCase('R1: release.sh 阶段 1 生成的完整发版准备 PR 正文（bumpPkg + cutChangelog）零违规零提醒通过', () => {
     const body = renderPrepPrBody({ tag: 'v0.3.0', date: '2026-12-11', bumpPkg: true, cutChangelog: true });
     const res = validatePrBody(body);
@@ -684,6 +751,15 @@ export function runFullSuite(repoRoot = DEFAULT_REPO_ROOT) {
   addCase('S13: 64KB 超长正文线性执行且判定结果一致', () => {
     const bigBody = `${validBody}\n\n<!-- padding -->${'x'.repeat(64000)}`;
     const res = validatePrBody(bigBody);
+    assert.deepEqual(res.violations, []);
+    assert.deepEqual(res.advisories, []);
+  });
+
+  addCase('S14: 行首单行三反引号行内代码（```cmd```）不被误判为未闭合代码块，不吞噬后续段落', () => {
+    const inlineTripleBackticks = buildValidPrBody(templateText, {
+      测试情况: '```pnpm lint:web && pnpm lint:guardrails``` 全部通过。',
+    });
+    const res = validatePrBody(inlineTripleBackticks);
     assert.deepEqual(res.violations, []);
     assert.deepEqual(res.advisories, []);
   });
