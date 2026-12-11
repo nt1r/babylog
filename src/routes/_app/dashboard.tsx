@@ -181,7 +181,7 @@ const DashboardKpiSection = memo(function DashboardKpiSection({
                         className={cn(
                           'truncate text-xl font-semibold tracking-tight tabular-nums sm:text-2xl',
                           card.alertTone === 'destructive' && 'text-destructive',
-                          card.alertTone === 'warning' && 'text-warning',
+                          card.alertTone === 'warning' && 'text-warning-soft-foreground',
                         )}
                       >
                         {card.value}
