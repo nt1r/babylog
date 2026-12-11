@@ -78,7 +78,7 @@
     "concurrently": "10.0.7",
     "shadcn": "4.23.1",
     "typescript": "7.0.2",
-    "vite": "8.4.1",
+    "vite": "8.4.2",
     "vitest": "5.1.2"
   }
 }
