@@ -20,6 +20,10 @@
 </p>
 
 <p>
+  <strong>简体中文</strong> | <a href="./README.en.md">English</a>
+</p>
+
+<p>
   <a href="#界面预览">界面预览</a> ·
   <a href="#核心亮点">核心亮点</a> ·
   <a href="#快速自部署">快速自部署</a> ·
