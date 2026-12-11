@@ -206,12 +206,14 @@ node scripts/run-ui-preview.mjs --self-test
 node scripts/check-ocr-rules.mjs --self-test
 node scripts/check-ocr-rules.mjs
 
-# 9.5 测试防静默跳过守卫、Go 覆盖率棘轮、PR 测试配套提醒与 CI 工作流契约自检
+# 9.5 测试防静默跳过守卫、Go 覆盖率棘轮、PR 测试配套提醒与 CI 工作流/PR 模板契约自检
 node scripts/check-go-test-guard.mjs --self-test
 node scripts/check-web-test-guard.mjs --self-test
 node scripts/check-go-coverage.mjs --self-test
 node scripts/check-pr-test-advisory.mjs --self-test
 node scripts/ci/test-workflow-execution.mjs
+node scripts/ci/test-pr-body-validation.mjs --self-test
+node scripts/ci/test-pr-body-validation.mjs
 
 # 9.6 校验工程门禁与测试守卫脚本遇未知 --flag 均返回非零退出码，防止参数拼写错误静默回退
 for script in \
@@ -226,7 +228,8 @@ for script in \
   scripts/check-web-test-guard.mjs \
   scripts/check-go-coverage.mjs \
   scripts/check-pr-test-advisory.mjs \
-  scripts/ci/test-workflow-execution.mjs; do
+  scripts/ci/test-workflow-execution.mjs \
+  scripts/ci/test-pr-body-validation.mjs; do
   if node "$script" --__unknown_guardrail_flag__ >/dev/null 2>&1; then
     printf 'Script must exit non-zero on unknown flag: %s\n' "$script" >&2
     exit 1

@@ -446,6 +446,7 @@ function runFullSuite(repoRoot = DEFAULT_REPO_ROOT) {
     const workflows = listWorkflowFiles(repoRoot);
     const actions = listActionFiles(repoRoot);
     assert.ok(workflows.includes('.github/workflows/ci.yml'), '缺少 .github/workflows/ci.yml');
+    assert.ok(workflows.includes('.github/workflows/pr-validation.yml'), '缺少 .github/workflows/pr-validation.yml');
     assert.ok(workflows.includes('.github/workflows/release.yml'), '缺少 .github/workflows/release.yml');
     assert.ok(actions.includes('.github/actions/setup-go-cached/action.yml'), '缺少 setup-go-cached/action.yml');
     assert.ok(actions.includes('.github/actions/setup-web-cached/action.yml'), '缺少 setup-web-cached/action.yml');
@@ -518,6 +519,7 @@ function runFullSuite(repoRoot = DEFAULT_REPO_ROOT) {
     assert.doesNotMatch(lintJob, /-shellcheck=/, 'Lint Workflows 须保持启用 actionlint 内置 ShellCheck');
     assert.match(lintJob, /shellcheck scripts\/ci\/\*\.sh/);
     assert.match(lintJob, /node scripts\/ci\/test-workflow-execution\.mjs/);
+    assert.match(lintJob, /node scripts\/ci\/test-pr-body-validation\.mjs/);
 
     // 校验 Guardrails & OpenSpec 跳过前端依赖安装并直接运行静态门禁。
     const guardrailsJob = extractJobBlock(ci, 'guardrails');
