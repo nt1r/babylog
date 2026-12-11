@@ -7,10 +7,10 @@
  *    - 禁止英文分隔栏、非指令纯英文注释及确定性过程时态词/行首变更叙事前缀。
  * 2. 全部 Go 测试与 Go 工具脚本（backend 下所有 *_test.go 与 scripts/*.go）：
  *    - 禁止英文分隔栏、非指令纯英文注释及确定性过程时态词/行首变更叙事前缀（不强制单测与脚本写 Go Doc，集成测试顶层场景模板由 check-spec-refs.mjs 校验）。
- * 3. 前端业务代码、前端单测与 Node 脚本（src/ 排除自动生成文件与 components/ui/，含 tests/*.ts、vite.config.ts、vitest.config.ts 与 scripts/*.mjs）：
+ * 3. 前端业务代码、前端单测与 Node 脚本（src/ 排除自动生成文件与 components/ui/，含 tests/*.ts、vite.config.ts、vitest.config.ts 与 scripts/ 递归子目录下全部 *.mjs，含 scripts/ci/*.mjs）：
  *    - 禁止英文分隔栏、非指令纯英文注释及确定性过程时态词/行首变更叙事前缀；
  *    - 导出符号紧上方若编写说明注释须使用 JSDoc，避免误用 // 行注释（无注释的导出保持放行）。
- * 4. Shell 脚本与 Git Hooks（scripts/*.sh 与 .githooks/*）：
+ * 4. Shell 脚本与 Git Hooks（scripts/ 递归子目录下全部 *.sh，含 scripts/ci/*.sh，及 .githooks/*）：
  *    - 按连续 `#` 注释块校验（跳过 shebang 与 `shellcheck` 指令），禁止英文分隔栏、非指令纯英文注释及确定性过程时态词/行首变更叙事前缀。
  * 支持 `--self-test` 运行纯内存解析器边界自检（零磁盘 IO、防回归）；遇到未知命令行选项立即非零退出。
  */
@@ -326,8 +326,12 @@ function inspectShellContent(rel, content, errors) {
   }
 }
 
-/** 检查 Shell 脚本与 Git Hooks 的中文注释规范，返回扫描文件数。 */
+/** 检查 Shell 脚本（含 scripts/ci/*.sh）与 Git Hooks 的中文注释规范，返回扫描文件数。 */
 function checkShellScripts(errors) {
+  const ciShellFiles = walkFiles(path.join(repoRoot, 'scripts', 'ci'), (f) => f.endsWith('.sh'));
+  if (ciShellFiles.length === 0) {
+    errors.push('scripts/ci/ 未扫描到任何 *.sh 脚本，请检查 CI 脚本目录完整性');
+  }
   const files = [
     ...walkFiles(path.join(repoRoot, 'scripts'), (f) => f.endsWith('.sh')),
     ...walkFiles(path.join(repoRoot, '.githooks'), () => true),
@@ -356,10 +360,15 @@ function parseCliArgs(argv) {
   return { ok: true, selfTest };
 }
 
-/** 检查前端业务代码、前端配置与 Node 脚本，返回扫描文件数。 */
+/** 检查前端业务代码、前端配置与 Node 脚本（含 scripts/ci/*.mjs），返回扫描文件数。 */
 function checkTsAndScripts(errors) {
   const uiDir = `${path.join(repoRoot, 'src', 'components', 'ui')}${path.sep}`;
   const routeTree = path.join(repoRoot, 'src', 'routeTree.gen.ts');
+
+  const ciMjsFiles = walkFiles(path.join(repoRoot, 'scripts', 'ci'), (f) => f.endsWith('.mjs'));
+  if (ciMjsFiles.length === 0) {
+    errors.push('scripts/ci/ 未扫描到任何 *.mjs 脚本，请检查 CI 契约测试目录完整性');
+  }
 
   const files = [
     ...walkFiles(
@@ -562,6 +571,16 @@ function runSelfTest() {
     failErrors,
   );
   inspectTsContent(
+    'scripts/ci/bad.mjs',
+    ['// pure english comment inside ci script', 'export function helper() {}'].join('\n'),
+    failErrors,
+  );
+  inspectShellContent(
+    'scripts/ci/bad.sh',
+    ['#!/bin/sh', '# pure english comment inside ci shell', 'echo ok'].join('\n'),
+    failErrors,
+  );
+  inspectTsContent(
     'tests/bad.test.ts',
     [
       '// verify edge case in pure english',
@@ -590,6 +609,8 @@ function runSelfTest() {
     'scripts/bad.sh:2 - 禁止使用英文分隔栏注释，请改为中文',
     'scripts/bad.sh:4 - 检测到纯英文行注释，请统一使用中文说明意图',
     'scripts/bad.sh:6 - 注释请只描述当前静态事实，避免使用变更叙事前缀（命中 "回归："）',
+    'scripts/ci/bad.mjs:1 - 检测到纯英文行注释，请统一使用中文说明意图',
+    'scripts/ci/bad.sh:2 - 检测到纯英文行注释，请统一使用中文说明意图',
     'src/bad.ts:10 - 注释请只描述当前静态事实，避免使用变更叙事前缀（命中 "回归："）',
     'src/bad.ts:18 - 注释请只描述当前静态事实，避免使用变更叙事前缀（命中 "回归："）',
     'tests/bad.test.ts:1 - 检测到纯英文行注释，请统一使用中文说明意图',

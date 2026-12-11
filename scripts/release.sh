@@ -71,11 +71,15 @@ restore_original_branch() {
 }
 
 cleanup() {
+  trap - EXIT HUP INT TERM
   restore_original_branch
   rm -f "${DEV_PKG_FILE:-}" "${DEV_CHANGELOG_FILE:-}" "${MAIN_PKG_FILE:-}" "${MAIN_CHANGELOG_FILE:-}" "${NOTES_FILE:-}"
 }
 
-trap cleanup EXIT INT TERM
+trap cleanup EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 confirm_continue() {
   if [ "$ASSUME_YES" -eq 1 ]; then
