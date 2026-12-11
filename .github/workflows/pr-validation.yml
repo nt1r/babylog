@@ -83,8 +83,10 @@ jobs:
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         with:
           script: |
+            // ===== 作者校验核心 =====
             const ALLOWED_BOT_LOGINS = new Set(['dependabot[bot]', 'github-actions[bot]']);
             const ALLOWED_BOT_EMAIL_RE = /^(?:\d+\+)?(?:dependabot|github-actions)\[bot\]@users\.noreply\.github\.com$/i;
+            const MAX_CELL_LENGTH = 120;
 
             function isSameRepoReleaseMergePr(pr) {
               const headRepo = pr?.head?.repo?.full_name;
@@ -99,12 +101,22 @@ jobs:
             }
 
             function sanitizeInlineCell(value) {
-              return String(value ?? '')
-                .replace(/[\r\n]+/g, ' ')
+              const cleaned = String(value ?? '')
+                .replace(/[\r\n\t]+/g, ' ')
                 .replace(/[|`<>]/g, (ch) => ({ '|': '\\|', '`': "'", '<': '&lt;', '>': '&gt;' }[ch]))
                 .trim();
+              if (!cleaned) return '(empty)';
+              return cleaned.length > MAX_CELL_LENGTH ? `${cleaned.slice(0, MAX_CELL_LENGTH)}...` : cleaned;
             }
 
+            function formatUnlinkedCommitRow(commit) {
+              const shortSha = sanitizeInlineCell(String(commit?.sha || '').slice(0, 7) || 'unknown');
+              const name = sanitizeInlineCell(commit?.commit?.author?.name || '(unknown)');
+              const email = sanitizeInlineCell(commit?.commit?.author?.email || '(unknown)');
+              return `| \`${shortSha}\` | \`${name}\` | \`${email}\` |`;
+            }
+
+            // ===== 评论包装 =====
             const { owner, repo } = context.repo;
             const pr = context.payload.pull_request;
             const prNumber = pr.number;
@@ -166,14 +178,7 @@ jobs:
               return;
             }
 
-            const details = unlinked
-              .map((c) => {
-                const shortSha = String(c.sha || '').slice(0, 7);
-                const name = sanitizeInlineCell(c.commit?.author?.name || '(unknown)');
-                const email = sanitizeInlineCell(c.commit?.author?.email || '(unknown)');
-                return `| \`${shortSha}\` | ${name} | \`${email}\` |`;
-              })
-              .join('\n');
+            const details = unlinked.map(formatUnlinkedCommitRow).join('\n');
 
             const body = [
               marker,
@@ -279,7 +284,8 @@ jobs:
               let fenceLen = 0;
               for (const line of text.split('\n')) {
                 if (!fenceChar) {
-                  const open = line.match(/^\s*(`{3,}|~{3,})/);
+                  // 按 CommonMark §4.5 区分反引号围栏（信息串不得再含反引号，防止单行 ```cmd``` 被误判为未闭合围栏）与波浪线围栏。
+                  const open = line.match(/^\s*(`{3,})[^`]*$/) || line.match(/^\s*(~{3,}).*$/);
                   if (open) {
                     fenceChar = open[1][0];
                     fenceLen = open[1].length;
