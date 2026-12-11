@@ -1,9 +1,10 @@
-import { subMinutes } from 'date-fns';
-import { CalendarClock, ChevronDown } from 'lucide-react';
+import { parseISO, subMinutes } from 'date-fns';
+import { CalendarClock, ChevronDown, Sparkles } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { DateTimeInputRow } from '@/components/date-time-input-row';
 import { QuickChip } from '@/components/ui/choice-controls';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible';
+import type { TimeSuggestion } from '@/lib/records';
 import { formatLocalDateKey, shiftLocalDateTimeByMinutes, splitLocalDateTime } from '@/lib/time';
 import { cn } from '@/lib/utils';
 
@@ -25,6 +26,8 @@ interface TimeOffsetPickerProps {
   readonly dateStr: string;
   readonly timeStr: string;
   readonly maxDate: string;
+  /** 基于历史习惯钟点或稳定间隔生成的预测时间胶囊（仅普通实时新建态传入，最多 2 个）。 */
+  readonly timeSuggestions?: readonly TimeSuggestion[];
   /** 编辑、再记一笔或从历史日期分组点入等锚定场景启用相对所选时间的微调胶囊；新建态改到非今天日期也会自动切换。 */
   readonly anchored?: boolean;
   /** 编辑或历史锚定场景下默认展开完整日期时间选择器；新建态默认收起以缩短抽屉首屏高度。 */
@@ -47,9 +50,24 @@ function formatCompactDateTimeLabel(dateStr: string, timeStr: string): string {
   return y === currentYear ? `${m}月${d}日 ${timePart}` : `${y}年${m}月${d}日 ${timePart}`;
 }
 
+function resolveSuggestionChip(item: TimeSuggestion, todayKey: string) {
+  const parsed = parseISO(item.recorded_at);
+  if (Number.isNaN(parsed.getTime())) return null;
+  const parts = splitLocalDateTime(parsed);
+  const timeLabel = parts.date === todayKey ? parts.time : `昨天 ${parts.time}`;
+  const sourceDesc = item.source === 'interval' ? '按规律间隔推算' : '按习惯时段推算';
+  return {
+    key: `${item.recorded_at}-${item.source}`,
+    date: parts.date,
+    time: parts.time,
+    display: `${timeLabel} · ${item.label}`,
+    ariaLabel: `${sourceDesc}：${timeLabel}（${item.label}）`,
+  };
+}
+
 /**
  * 渐进披露式记录时间选择器：
- * - 普通新建且日期为今天：单行展示摘要与面向当下的偏移胶囊，点击「自选时间」展开完整日期时间选择器；
+ * - 普通新建且日期为今天：单行展示摘要、面向当下的偏移胶囊及最多 2 个历史预测时间胶囊，点击「自选时间」展开完整日期时间选择器；
  * - 历史/锚定场景（编辑、再记一笔、历史日期分组进入或手动切换到非今天日期）：切换为围绕当前所选时间的微调胶囊
  *   （-1小时 / -15分 / +15分 / +1小时，超当前时刻置灰禁用）并在标题栏提供一键「设为现在」。
  */
@@ -57,6 +75,7 @@ export function TimeOffsetPicker({
   dateStr,
   timeStr,
   maxDate,
+  timeSuggestions,
   anchored = false,
   defaultExpanded = false,
   resetKey,
@@ -98,6 +117,14 @@ export function TimeOffsetPicker({
     if (deltaMinutes > 0 && shifted.timestampMs > currentNowMs) return;
     onChange(shifted.date, shifted.time);
   }
+
+  const suggestionChips =
+    !isRelativeStepperMode && timeSuggestions && timeSuggestions.length > 0
+      ? timeSuggestions
+          .slice(0, 2)
+          .map((item) => resolveSuggestionChip(item, todayKey))
+          .filter((chip): chip is NonNullable<typeof chip> => chip !== null)
+      : [];
 
   return (
     <Collapsible
@@ -163,6 +190,24 @@ export function TimeOffsetPicker({
         </div>
       ) : (
         <div className="flex flex-wrap gap-1.5">
+          {suggestionChips.map((chip) => {
+            const active = dateStr === chip.date && timeStr === chip.time;
+            return (
+              <QuickChip
+                key={chip.key}
+                tone="primary"
+                variant="outline"
+                active={active}
+                disabled={disabled}
+                ariaLabel={chip.ariaLabel}
+                onClick={() => onChange(chip.date, chip.time)}
+                className={cn(!active && 'border-primary/45 bg-accent/45 text-accent-foreground hover:bg-accent/80')}
+              >
+                <Sparkles className="mr-1 size-3 shrink-0" aria-hidden="true" />
+                <span>{chip.display}</span>
+              </QuickChip>
+            );
+          })}
           {TIME_OFFSETS.map((item) => (
             <QuickChip key={item.label} variant="outline" disabled={disabled} onClick={() => applyOffset(item.minutes)}>
               {item.label}

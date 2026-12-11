@@ -61,7 +61,7 @@ Per-local-calendar-day aggregate subtotals computed across all records of a cate
 _Avoid_: Page total, daily stats
 
 **Smart Defaults**:
-Habit-based starter suggestions derived from recent Daily Records (latest and top-3 frequent milk volumes, latest breastfeeding mode/duration, last breastfeeding side and suggested opposite side, recent solid foods with portions, median nap and night sleep durations, latest temperature, recent medicines with dosages, and recent custom care titles) plus the Baby Profile's default vaccination clinic (`default_clinic_name`), used to prefill entry forms and one-tap actions.
+Timezone-aware, habit- and sequence-based starter predictions derived from recent Daily Records (time-of-day milk volumes and frequent amounts, median direct breastfeeding duration and alternating side suggestion, solid food habits, learned sleep nap/night boundaries and time-slot durations, fever-aware vs. baseline temperature with dynamic presets, cross-day alternating/rotating and routine medicine predictions with today-taken flags, custom care routines, default subtype hints, and habitual/interval predicted time chips) plus the Baby Profile's default vaccination clinic (`default_clinic_name`), used to prefill entry forms and one-tap actions.
 _Avoid_: Presets, auto-fill cache
 
 **Dashboard Insights**:

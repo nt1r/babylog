@@ -4,6 +4,7 @@ import {
   buildQuickRecordSubmission,
   createQuickRecordDraft,
   isDuplicateMatchingSourceTime,
+  resolveActiveTimeSuggestions,
 } from '@/components/quick-record/codecs/draft';
 import type { QuickRecordIntent } from '@/stores/overlays';
 import { createFeedingRecord, createSleepRecord, createSmartDefaults, localDate, localIso } from '../helpers/fixtures';
@@ -124,6 +125,75 @@ describe('applySmartDefaultsToDraft 智能默认值双守卫', () => {
     };
     const editDraft = createQuickRecordDraft(editIntent, undefined, now, null);
     expect(applySmartDefaultsToDraft(editDraft, editIntent, freshDefaults, 400, now)).toBe(editDraft);
+  });
+
+  it('实时新建异步回填同步更新健康/护理高置信预填，并按分类/子类型解析预测时间胶囊（往日/编辑/再记一笔隔离）', () => {
+    const liveIntent: QuickRecordIntent = { mode: 'create', category: 'health' };
+    const initial = createQuickRecordDraft(liveIntent, undefined, now, null);
+    const predDefaults = createSmartDefaults({
+      health: {
+        suggested_subtype: 'medicine',
+        predicted_medicine: {
+          name: '维生素 D3',
+          dosage: '1 粒',
+          confidence: 'high',
+          reason: '上次用 维生素 AD · 今日轮到',
+          pattern: 'cross_day_cycle',
+        },
+        time_suggestions: {
+          temperature: [{ recorded_at: localIso(2026, 11, 23, 8, 0), label: '常测', source: 'habit_clock' }],
+          medicine: [{ recorded_at: localIso(2026, 11, 23, 9, 0), label: '常服', source: 'habit_clock' }],
+        },
+      },
+      care: {
+        suggested_subtype: 'other',
+        predicted_other: { title: '剪指甲', confidence: 'high', reason: '约每 5 天一次 · 近期到期' },
+        time_suggestions: {
+          other: [{ recorded_at: localIso(2026, 11, 23, 14, 0), label: '常记', source: 'habit_clock' }],
+        },
+      },
+    });
+
+    const synced = applySmartDefaultsToDraft(initial, liveIntent, predDefaults, 500, now);
+    expect(synced.health).toMatchObject({
+      subtype: 'medicine',
+      medicineName: '维生素 D3',
+      medicineDosage: '1 粒',
+      medicineAutoFillReason: '上次用 维生素 AD · 今日轮到',
+    });
+    expect(synced.care).toMatchObject({ subtype: 'other', careTitle: '剪指甲' });
+    // 切换分类/子类型时动态切换对应时间胶囊
+    expect(resolveActiveTimeSuggestions(synced, liveIntent, predDefaults)[0]?.label).toBe('常服');
+    expect(
+      resolveActiveTimeSuggestions(
+        { ...synced, health: { ...synced.health, subtype: 'temperature' } },
+        liveIntent,
+        predDefaults,
+      )[0]?.label,
+    ).toBe('常测');
+    expect(resolveActiveTimeSuggestions({ ...synced, category: 'care' }, liveIntent, predDefaults)[0]?.label).toBe(
+      '常记',
+    );
+    expect(resolveActiveTimeSuggestions({ ...synced, category: 'sleep' }, liveIntent, predDefaults)).toEqual([]);
+
+    // 往日锚定补录、编辑与再记一笔均关闭今日实时预测与时间胶囊
+    const historicalIntent: QuickRecordIntent = {
+      mode: 'create',
+      category: 'health',
+      initialAnchor: { dateStr: '2026-11-22', timeStr: '08:30' },
+    };
+    const historicalDraft = createQuickRecordDraft(historicalIntent, predDefaults, now, 500);
+    expect(historicalDraft.health.subtype).toBe('temperature');
+    expect(historicalDraft.health.medicineName).toBe('');
+    expect(resolveActiveTimeSuggestions(historicalDraft, historicalIntent, predDefaults)).toEqual([]);
+
+    const dupIntent: QuickRecordIntent = {
+      mode: 'duplicate',
+      target: { category: 'feeding', record: createFeedingRecord() },
+    };
+    expect(
+      resolveActiveTimeSuggestions(createQuickRecordDraft(dupIntent, predDefaults, now), dupIntent, predDefaults),
+    ).toEqual([]);
   });
 });
 

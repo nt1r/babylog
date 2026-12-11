@@ -3,12 +3,14 @@ package integration_test
 import (
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/nt1r/babylog/backend/internal/dashboard"
 	"github.com/nt1r/babylog/backend/internal/records"
+	"github.com/nt1r/babylog/backend/internal/timeutil"
 )
 
 /*
@@ -644,6 +646,8 @@ func TestRecordsSmartDefaultsStarterAndEvolution(t *testing.T) {
 		starter.Sleep.SuggestedNapMin != records.DefaultStarterNapMin ||
 		starter.Sleep.SuggestedNightMin != records.DefaultStarterNightMin ||
 		starter.Health.LastTemperatureC != records.DefaultStarterTemp ||
+		starter.Health.Temperature.Mode != records.TempPredictionModeStarter ||
+		starter.Health.Temperature.ValueC != records.DefaultStarterTemp ||
 		len(starter.Feeding.FrequentMilkML) != 3 ||
 		starter.Feeding.FrequentMilkML[0] != 60 ||
 		starter.Feeding.FrequentMilkML[1] != 90 ||
@@ -729,6 +733,373 @@ func TestRecordsSmartDefaultsStarterAndEvolution(t *testing.T) {
 	}
 	if len(got.Care.RecentOtherTitles) != 5 || got.Care.RecentOtherTitles[0] != "洗鼻子" || got.Care.RecentOtherTitles[1] != "剪指甲" {
 		t.Errorf("自定义护理标题去重应保留最近 5 项且首项为洗鼻子，实际 %+v", got.Care)
+	}
+}
+
+/*
+ * Spec: daily-records / Deterministic medicine alternation and routine prediction / Predict next medicine in cross-day alternating or rotating sequence; Suppress same-day repeat prefill while flagging taken medicines; Predict intra-day short-interval alternation and time-slot routine medicines
+ * 测试场景：验证跨日交替用药（含空格变体、偶发临时药与漏服顺延）、同日服药防重抑制与降权、近 24h 短间隔退烧交替、晚间分时段常服及多宝宝隔离。
+ * 业务背景：宝宝日常常隔日交替服用维生素 AD 与 D3，同时可能伴随每晚益生菌或生病期短间隔交替退烧药；预测接口必须在漏服与偶发干扰下准确推断当日轮换，并在今日已服后抑制重复预填且严格隔离不同宝宝。
+ * 前置数据：
+ * - 时钟与时区：2026-12-11 09:15+08:00（Asia/Shanghai）
+ * - 管理员与会话：已初始化并登录管理员
+ * - 宝宝档案：宝宝一（小汤圆）与宝宝二（小团子）
+ * - 前置业务记录：宝宝一写入跨日 AD/D3 交替（含无空格写法与同日偶发退烧药，跳过 12-10）及每晚 20:00 益生菌；宝宝二写入近 24h 布洛芬与对乙酰氨基酚交替序列
+ * 测试目标：
+ * 1. 验证宝宝一漏服一天后在 09:15 高置信预测维生素 D3（保留最新剂量与展示写法）、置顶 ranked_medicines 且默认健康子类型切向 medicine。
+ * 2. 验证宝宝一记录今日维生素 D3 后，同日抑制 AD/D3 重复预填，标记 taken_today 与 group_done_today 并降权排后，同时保持 recent_medicines 原近期顺序。
+ * 3. 验证推进时钟至晚间 20:10 后独立高置信预测常服益生菌，且宝宝二的近 24h 短间隔退烧药交替准确触发并严格与宝宝一隔离。
+ */
+func TestRecordsSmartDefaultsMedicineAlternationAndRoutines(t *testing.T) {
+	t.Parallel()
+
+	loc, err := timeutil.LoadLocation(defaultTimezone)
+	if err != nil {
+		t.Fatalf("加载默认时区失败：%v", err)
+	}
+	startNow := time.Date(2026, 12, 11, 9, 15, 0, 0, loc)
+	app := NewTestApp(t, WithClock(startNow))
+	s := app.Scenario()
+	baby1 := s.EnsureBaby(BabyParams{Nickname: "小汤圆"})
+	baby2 := s.EnsureBaby(BabyParams{Nickname: "小团子"})
+	s1 := s.ForBaby(baby1.ID)
+	s2 := s.ForBaby(baby2.ID)
+	client := app.Client()
+
+	// 前置造数：宝宝一建立 AD/D3 跨日交替（跳过 12-10，12-08 穿插同日偶发退烧药）及每晚 20:00 益生菌。
+	s1.AddMedicine("维生素AD", "1 粒", timeutil.FormatUTC(time.Date(2026, 12, 7, 8, 55, 0, 0, loc)))
+	s1.AddMedicine("维生素 D3", "2 粒", timeutil.FormatUTC(time.Date(2026, 12, 8, 9, 5, 0, 0, loc)))
+	s1.AddMedicine("小儿豉翘", "1 袋", timeutil.FormatUTC(time.Date(2026, 12, 8, 15, 0, 0, 0, loc)))
+	s1.AddMedicine("维生素 AD", "1 粒", timeutil.FormatUTC(time.Date(2026, 12, 9, 9, 0, 0, 0, loc)))
+	s1.AddMedicine("益生菌", "1 袋", timeutil.FormatUTC(time.Date(2026, 12, 8, 20, 0, 0, 0, loc)))
+	s1.AddMedicine("益生菌", "1 袋", timeutil.FormatUTC(time.Date(2026, 12, 9, 20, 10, 0, 0, loc)))
+	s1.AddMedicine("益生菌", "1 袋", timeutil.FormatUTC(time.Date(2026, 12, 10, 19, 55, 0, 0, loc)))
+
+	// 宝宝二建立近 24h 退烧药短间隔交替：00:00 布洛芬 → 04:00 对乙酰氨基酚 → 08:00 布洛芬（中位间隔 4h）。
+	s2.AddMedicine("布洛芬", "2.5 ml", timeutil.FormatUTC(time.Date(2026, 12, 11, 0, 0, 0, 0, loc)))
+	s2.AddMedicine("对乙酰氨基酚", "3 ml", timeutil.FormatUTC(time.Date(2026, 12, 11, 4, 0, 0, 0, loc)))
+	s2.AddMedicine("布洛芬", "2.5 ml", timeutil.FormatUTC(time.Date(2026, 12, 11, 8, 0, 0, 0, loc)))
+
+	b1URL := babyPath(baby1.ID, "/records/defaults?tz=Asia/Shanghai")
+	b2URL := babyPath(baby2.ID, "/records/defaults?tz=Asia/Shanghai")
+
+	// 1. 漏服一天后在 09:15 查询宝宝一：应高置信预测维生素 D3（2 粒），置顶 ranked_medicines 且默认健康子类型为 medicine。
+	resp1 := client.Get(t, b1URL)
+	got1 := DecodeOK[records.SmartDefaults](t, resp1)
+	if got1.Health.PredictedMedicine == nil ||
+		got1.Health.PredictedMedicine.Name != "维生素 D3" ||
+		got1.Health.PredictedMedicine.Dosage != "2 粒" ||
+		got1.Health.PredictedMedicine.Confidence != records.ConfidenceHigh ||
+		got1.Health.PredictedMedicine.Pattern != records.MedicinePatternCrossDayCycle {
+		t.Fatalf("跨日交替漏服一天后预期高置信预测维生素 D3(2 粒)，实际：%+v", got1.Health.PredictedMedicine)
+	}
+	if got1.Health.SuggestedSubtype == nil || *got1.Health.SuggestedSubtype != records.HealthSubtypeMedicine {
+		t.Fatalf("存在高置信待服补剂且无近期发烧时健康默认子类型预期 medicine，实际：%+v", got1.Health.SuggestedSubtype)
+	}
+	if len(got1.Health.RankedMedicines) < 2 || got1.Health.RankedMedicines[0].Name != "维生素 D3" || got1.Health.RankedMedicines[0].TakenToday {
+		t.Fatalf("ranked_medicines 应将待服维生素 D3 置顶：%+v", got1.Health.RankedMedicines)
+	}
+
+	// 2. 宝宝一今日 09:15 记录维生素 D3 后，推进 2 小时回读：同日应抑制 AD/D3 预填、标记已完成并降权排后，同时保持 recent_medicines 近期顺序。
+	s1.AddMedicine("维生素 D3", "2 粒", timeutil.FormatUTC(startNow))
+	app.Clock.Advance(2 * time.Hour)
+	resp2 := client.Get(t, b1URL)
+	got2 := DecodeOK[records.SmartDefaults](t, resp2)
+	if got2.Health.PredictedMedicine != nil {
+		t.Fatalf("今日已服轮换组 D3 且 11:15 非益生菌时段不应再高置信预填，实际：%+v", got2.Health.PredictedMedicine)
+	}
+	if len(got2.Health.RecentMedicines) == 0 || got2.Health.RecentMedicines[0].Name != "维生素 D3" {
+		t.Fatalf("recent_medicines 须保持最近优先顺序，首项预期维生素 D3，实际：%+v", got2.Health.RecentMedicines)
+	}
+	if len(got2.Health.RankedMedicines) < 3 || got2.Health.RankedMedicines[0].Name == "维生素 D3" || got2.Health.RankedMedicines[0].Name == "维生素 AD" {
+		t.Fatalf("今日已完成轮换组应降权排在未服药之后：%+v", got2.Health.RankedMedicines)
+	}
+	var seenD3Done, seenADGroupDone bool
+	for _, m := range got2.Health.RankedMedicines {
+		if m.Name == "维生素 D3" && m.TakenToday && m.GroupDoneToday {
+			seenD3Done = true
+		}
+		if m.Name == "维生素 AD" && !m.TakenToday && m.GroupDoneToday {
+			seenADGroupDone = true
+		}
+	}
+	if !seenD3Done || !seenADGroupDone {
+		t.Fatalf("预期 D3 标 taken_today+group_done_today 且 AD 标 group_done_today，实际：%+v", got2.Health.RankedMedicines)
+	}
+
+	// 3. 此时为 11:15（距宝宝二 08:00 布洛芬已过 3h15m >= 70% * 4h），核验宝宝二短间隔交替与跨宝宝隔离；再推进至 20:10 核验宝宝一晚间益生菌。
+	b2Got := DecodeOK[records.SmartDefaults](t, client.Get(t, b2URL))
+	if b2Got.Health.PredictedMedicine == nil ||
+		b2Got.Health.PredictedMedicine.Name != "对乙酰氨基酚" ||
+		b2Got.Health.PredictedMedicine.Dosage != "3 ml" ||
+		b2Got.Health.PredictedMedicine.Pattern != records.MedicinePatternIntradayAlternation {
+		t.Fatalf("宝宝二短间隔退烧药交替预期预测对乙酰氨基酚，实际：%+v", b2Got.Health.PredictedMedicine)
+	}
+	for _, m := range b2Got.Health.RankedMedicines {
+		if m.Name == "维生素 AD" || m.Name == "维生素 D3" || m.Name == "益生菌" {
+			t.Fatalf("宝宝二用药建议不应泄露宝宝一药品：%+v", b2Got.Health.RankedMedicines)
+		}
+	}
+
+	app.Clock.Advance(8*time.Hour + 55*time.Minute) // 20:10
+	gotEvening := DecodeOK[records.SmartDefaults](t, client.Get(t, b1URL))
+	if gotEvening.Health.PredictedMedicine == nil ||
+		gotEvening.Health.PredictedMedicine.Name != "益生菌" ||
+		gotEvening.Health.PredictedMedicine.Pattern != records.MedicinePatternTimeSlot ||
+		gotEvening.Health.PredictedMedicine.Confidence != records.ConfidenceHigh {
+		t.Fatalf("宝宝一晚间 20:10 应独立高置信预测益生菌，实际：%+v", gotEvening.Health.PredictedMedicine)
+	}
+}
+
+/*
+ * Spec: daily-records / Smart defaults endpoint for low-friction entry / Reject invalid IANA timezone parameter on smart defaults
+ * Spec: daily-records / Fever-aware body temperature prediction and dynamic chips / Use normal temperature baseline when no recent fever occurred; Track latest temperature and neighbor presets during active 24-hour fever monitoring
+ * Spec: daily-records / Predicted time chips from habitual clock clusters and stable intervals / Suggest habitual clock-time and elapsed interval time chips per subtype; Filter future timestamps and near-now redundant time suggestions
+ * 测试场景：验证默认接口非法时区 400 校验、体温与用药独立回溯隔离、常态/发烧双态体温预测与动态胶囊，以及习惯钟点与稳定间隔预测时间胶囊及未来/近现在过滤。
+ * 业务背景：发烧期间高频测温不应把日常 AD/D3 历史挤出查询窗口，退烧超过 24 小时后体温预填也不应停留在旧高热数值，同时时间胶囊须仅推荐已过且距当前超过 10 分钟的时刻。
+ * 前置数据：
+ * - 时钟与时区：2026-12-11 09:30+08:00（Asia/Shanghai）
+ * - 管理员与会话：已初始化并登录管理员
+ * - 宝宝档案：默认档案小汤圆
+ * - 前置业务记录：步骤 2 写入 3 天前 AD/D3 交替、3 天前 38.8 ℃ 高热、连续多日早 08:00 正常体温（36.5 ℃，最新一笔为 12-10 20:00 的 36.7 ℃）与 30 条分散历史测温；步骤 3 写入 4h 稳定间隔发烧复测序列
+ * 测试目标：
+ * 1. 验证非法 ?tz=Invalid/Zone 返回 HTTP 400 中文错误。
+ * 2. 验证超过 24h 的既往发烧记录在常态下回归正常体温中位数 36.5 ℃（同时保留兼容字段 last_temperature_c 为最新单次测温 36.7 ℃ 与动态 5 档）、大量测温记录不挤出独立查询的 AD/D3 交替，且时间胶囊仅输出已过 08:00 习惯档并过滤未来与 10 分钟内项。
+ * 3. 验证近 24h 内发烧复测切换为发烧观测态（预填 38.6 ℃、同步 last_temperature_c 与邻近档位），并在 4h 间隔已过后输出间隔推算时间胶囊且绝不出现未来或 10 分钟内时间。
+ */
+func TestRecordsSmartDefaultsTemperatureAndTimeSuggestions(t *testing.T) {
+	t.Parallel()
+
+	loc, err := timeutil.LoadLocation(defaultTimezone)
+	if err != nil {
+		t.Fatalf("加载默认时区失败：%v", err)
+	}
+	startNow := time.Date(2026, 12, 11, 9, 30, 0, 0, loc)
+	app := NewTestApp(t, WithClock(startNow))
+	s := app.Scenario()
+	b := s.EnsureBaby()
+	client := app.Client()
+	defaultsURL := babyPath(b.ID, "/records/defaults?tz=Asia/Shanghai")
+
+	// 1. 非法 IANA 时区应直接返回 400 中文错误。
+	client.Get(t, babyPath(b.ID, "/records/defaults?tz=Invalid/Zone")).RequireError(t, http.StatusBadRequest, "时区")
+
+	// 前置造数：写入 3 天跨日 AD/D3 用药，随后写入超 40 条体温记录（含 3 天前 38.8℃ 旧发烧与连续 4 天 08:00 正常 36.5℃、09:25 近现在与 20:00 未来习惯点）。
+	s.AddMedicine("维生素 AD", "1 粒", timeutil.FormatUTC(time.Date(2026, 12, 7, 9, 0, 0, 0, loc)))
+	s.AddMedicine("维生素 D3", "1 粒", timeutil.FormatUTC(time.Date(2026, 12, 8, 9, 0, 0, 0, loc)))
+	s.AddMedicine("维生素 AD", "1 粒", timeutil.FormatUTC(time.Date(2026, 12, 9, 9, 0, 0, 0, loc)))
+	s.AddTemperature(38.8, timeutil.FormatUTC(time.Date(2026, 12, 8, 14, 0, 0, 0, loc)))
+	for day := 7; day <= 10; day++ {
+		s.AddTemperature(36.5, timeutil.FormatUTC(time.Date(2026, 12, day, 8, 2, 0, 0, loc)))
+		s.AddTemperature(36.6, timeutil.FormatUTC(time.Date(2026, 12, day, 9, 26, 0, 0, loc)))
+		eveningTemp := 36.5
+		if day == 10 {
+			eveningTemp = 36.7
+		}
+		s.AddTemperature(eveningTemp, timeutil.FormatUTC(time.Date(2026, 12, day, 20, 0, 0, 0, loc)))
+	}
+	// 额外补充 30 条 11 月底至 12 月初午后（13:00–18:00）分散正常测温，验证大量测温记录不影响体温与用药各自独立的 30 天回溯查询。
+	for i := 0; i < 30; i++ {
+		dayOffset := i / 3
+		hour := 13 + (i%3)*2
+		minute := (i * 11) % 60
+		ts := time.Date(2026, 11, 20+dayOffset, hour, minute, 0, 0, loc)
+		s.AddTemperature(36.5, timeutil.FormatUTC(ts))
+	}
+
+	// 2. 常态查询：回归正常体温中位数 36.5、保留兼容字段 last_temperature_c 为最新单次测温 36.7、5 档动态胶囊、AD/D3 未被测温挤出、时间胶囊仅含 08:00 习惯档。
+	normalGot := DecodeOK[records.SmartDefaults](t, client.Get(t, defaultsURL))
+	if normalGot.Health.LastTemperatureC != 36.7 {
+		t.Fatalf("常态查询应保留兼容字段 last_temperature_c=36.7，实际 %.1f", normalGot.Health.LastTemperatureC)
+	}
+	if normalGot.Health.Temperature.Mode != records.TempPredictionModeNormal ||
+		normalGot.Health.Temperature.ValueC != 36.5 ||
+		len(normalGot.Health.Temperature.Presets) != 5 ||
+		!slices.Contains(normalGot.Health.Temperature.Presets, 36.5) ||
+		!slices.Contains(normalGot.Health.Temperature.Presets, 38.5) {
+		t.Fatalf("常态体温预测与动态胶囊异常：%+v", normalGot.Health.Temperature)
+	}
+	if normalGot.Health.PredictedMedicine == nil || normalGot.Health.PredictedMedicine.Name != "维生素 D3" {
+		t.Fatalf("大量测温记录不应挤出独立回溯的 AD/D3 交替预测，实际：%+v", normalGot.Health.PredictedMedicine)
+	}
+	tempTips := normalGot.Health.TimeSuggestions[records.HealthSubtypeTemperature]
+	if len(tempTips) != 1 || tempTips[0].Source != records.TimeSuggestionSourceHabitClock {
+		t.Fatalf("09:30 查询应仅保留已过 08:00 习惯胶囊并过滤 09:26 与 20:00，实际：%+v", tempTips)
+	}
+	tipTime, err := timeutil.ParseTimestamp(tempTips[0].RecordedAt)
+	if err != nil || tipTime.In(loc).Hour() != 8 || tipTime.In(loc).Minute() != 0 {
+		t.Fatalf("习惯测温时间胶囊预期 08:00，实际：%+v", tempTips[0])
+	}
+
+	// 3. 写入近 24h 内 4 次（3 段稳定 4 小时间隔）发烧复测序列并推进时钟至次日 02:00（推算点 01:30 距今 30 分钟），验证发烧观测态与间隔推算胶囊。
+	s.AddTemperature(38.1, timeutil.FormatUTC(startNow))
+	app.Clock.Advance(4 * time.Hour) // 13:30
+	s.AddTemperature(38.4, timeutil.FormatUTC(app.Clock.Now()))
+	app.Clock.Advance(4 * time.Hour) // 17:30
+	s.AddTemperature(38.5, timeutil.FormatUTC(app.Clock.Now()))
+	app.Clock.Advance(4 * time.Hour) // 21:30
+	s.AddTemperature(38.6, timeutil.FormatUTC(app.Clock.Now()))
+	app.Clock.Advance(4*time.Hour + 30*time.Minute) // 次日 02:00，推算复测点 01:30 距今 30 分钟
+	feverNow := app.Clock.Now()
+
+	feverGot := DecodeOK[records.SmartDefaults](t, client.Get(t, defaultsURL))
+	if feverGot.Health.LastTemperatureC != 38.6 {
+		t.Fatalf("发烧观测态 last_temperature_c 预期 38.6，实际 %.1f", feverGot.Health.LastTemperatureC)
+	}
+	if feverGot.Health.Temperature.Mode != records.TempPredictionModeFever ||
+		feverGot.Health.Temperature.ValueC != 38.6 ||
+		feverGot.Health.Temperature.Reason == "" ||
+		!slices.Contains(feverGot.Health.Temperature.Presets, 38.6) {
+		t.Fatalf("发烧观测态体温预测异常：%+v", feverGot.Health.Temperature)
+	}
+	if feverGot.Health.SuggestedSubtype == nil || *feverGot.Health.SuggestedSubtype != records.HealthSubtypeTemperature {
+		t.Fatalf("发烧观测态健康默认子类型应优先为 temperature，实际：%+v", feverGot.Health.SuggestedSubtype)
+	}
+	feverTips := feverGot.Health.TimeSuggestions[records.HealthSubtypeTemperature]
+	if len(feverTips) == 0 || len(feverTips) > 2 {
+		t.Fatalf("发烧复测时间胶囊数量应在 1..2 之间，实际：%+v", feverTips)
+	}
+	hasInterval := false
+	for _, tip := range feverTips {
+		ts, parseErr := timeutil.ParseTimestamp(tip.RecordedAt)
+		if parseErr != nil {
+			t.Fatalf("解析时间胶囊失败：%v", parseErr)
+		}
+		if ts.After(feverNow.Add(-10 * time.Minute)) {
+			t.Fatalf("时间胶囊不得晚于 now-10m：%s (now=%s)", ts.Format(time.RFC3339), feverNow.Format(time.RFC3339))
+		}
+		if tip.Source == records.TimeSuggestionSourceInterval {
+			hasInterval = true
+		}
+	}
+	if !hasInterval {
+		t.Fatalf("稳定 4h 发烧复测间隔已过应产出 interval 类型时间胶囊，实际：%+v", feverTips)
+	}
+}
+
+/*
+ * Spec: daily-records / Time-of-day habit prediction across feeding, sleep, care, and default subtypes / Predict time-of-day feeding volume, median breast duration, and solid habits; Learn baby sleep boundary, time-slot median duration, and habitual duration chips; Predict custom care routines and default subtypes without prefilling stool details
+ * 测试场景：验证全四类记录的 ±2h 滚动时段预测（分时段奶量、中位亲喂时长、午间辅食、自学习睡眠分界与时段时长胶囊、晚间洗澡与多日周期自定义护理）及时区敏感性。
+ * 业务背景：宝宝白天与睡前奶量、上午与下午小睡时长、午间辅食与晚间洗澡都有明显作息节律，后端按请求 IANA 时区动态推算各品类默认值与默认子类型，同时严守大便观察绝不自动预填底线。
+ * 前置数据：
+ * - 时钟与时区：2026-12-11 06:50+08:00 起按步骤推进至 12:10、15:10、19:40、21:05 与次日 12-12 01:00 / 10:00（对比 Asia/Shanghai 与 UTC）
+ * - 管理员与会话：已初始化并登录管理员
+ * - 宝宝档案：默认档案小汤圆
+ * - 前置业务记录：连续多日白天 120ml / 睡前 150ml 配方奶、亲喂（15/16/3 分钟）、午间 12:00 高铁米粉、上午 45m / 下午 95m 小睡与 19:30–06:45 跨夜夜觉（675 分钟）、晚间 19:30 洗澡与每 5 天剪指甲；步骤 4 写入跨 UTC 日界线（12-12 00:30+08:00）用药
+ * 测试目标：
+ * 1. 验证清晨 06:50 醒来时睡眠按宝宝习惯自学习夜觉分界（night / 675 分钟与动态夜觉胶囊），午间 12:10 高置信切到 solid 并预填高铁米粉、中位亲喂时长保持 15 分钟不被单次 3 分钟拉偏。
+ * 2. 验证下午 15:10 醒来时段睡眠按宝宝历史返回下午长觉 95 分钟与动态小睡时长胶囊，且护理每 5 天剪指甲周期到期时高置信预测 other（剪指甲）且不涉及任何大便性状/颜色预填。
+ * 3. 验证晚间 19:40（未洗澡）护理默认子类型切到 bath、睡前 21:05 喂养时段奶量推荐 150 ml。
+ * 4. 验证跨 UTC 日界线（12-12 00:30+08:00）用药记录在 12-12 10:00+08:00（02:00Z）查询时，Asia/Shanghai 判定为今日已服而 UTC 判定为昨日未服。
+ */
+func TestRecordsSmartDefaultsTimeOfDayFeedingSleepCareAndSubtypes(t *testing.T) {
+	t.Parallel()
+
+	loc, err := timeutil.LoadLocation(defaultTimezone)
+	if err != nil {
+		t.Fatalf("加载默认时区失败：%v", err)
+	}
+	morningNow := time.Date(2026, 12, 11, 6, 50, 0, 0, loc)
+	app := NewTestApp(t, WithClock(morningNow))
+	s := app.Scenario()
+	b := s.EnsureBaby()
+	client := app.Client()
+	shanghaiURL := babyPath(b.ID, "/records/defaults?tz=Asia/Shanghai")
+
+	// 前置造数：多日分时段喂养、夜觉与上下午小睡、洗澡及周期性自定义护理。
+	for day := 8; day <= 10; day++ {
+		s.AddFormula(120, timeutil.FormatUTC(time.Date(2026, 12, day, 9, 30, 0, 0, loc)))
+		s.AddSolid("高铁米粉", "半碗", "like", timeutil.FormatUTC(time.Date(2026, 12, day, 12, 0, 0, 0, loc)))
+		s.AddFormula(150, timeutil.FormatUTC(time.Date(2026, 12, day, 21, 0, 0, 0, loc)))
+		s.AddSleep(
+			records.SleepSubtypeNight,
+			timeutil.FormatUTC(time.Date(2026, 12, day-1, 19, 30, 0, 0, loc)),
+			timeutil.FormatUTC(time.Date(2026, 12, day, 6, 45, 0, 0, loc)),
+		)
+		s.AddSleep(
+			records.SleepSubtypeNap,
+			timeutil.FormatUTC(time.Date(2026, 12, day, 9, 30, 0, 0, loc)),
+			timeutil.FormatUTC(time.Date(2026, 12, day, 10, 15, 0, 0, loc)),
+		)
+		s.AddSleep(
+			records.SleepSubtypeNap,
+			timeutil.FormatUTC(time.Date(2026, 12, day, 13, 30, 0, 0, loc)),
+			timeutil.FormatUTC(time.Date(2026, 12, day, 15, 5, 0, 0, loc)),
+		)
+		s.AddBath(timeutil.FormatUTC(time.Date(2026, 12, day, 19, 30, 0, 0, loc)))
+	}
+	s.AddDirectBreast("left", 15, timeutil.FormatUTC(time.Date(2026, 12, 8, 16, 0, 0, 0, loc)))
+	s.AddDirectBreast("right", 16, timeutil.FormatUTC(time.Date(2026, 12, 9, 16, 0, 0, 0, loc)))
+	s.AddDirectBreast("left", 3, timeutil.FormatUTC(time.Date(2026, 12, 10, 16, 0, 0, 0, loc)))
+	s.AddOtherCare("剪指甲", timeutil.FormatUTC(time.Date(2026, 11, 26, 14, 0, 0, 0, loc)))
+	s.AddOtherCare("剪指甲", timeutil.FormatUTC(time.Date(2026, 12, 1, 14, 0, 0, 0, loc)))
+	s.AddOtherCare("剪指甲", timeutil.FormatUTC(time.Date(2026, 12, 6, 14, 0, 0, 0, loc)))
+
+	// 1. 清晨 06:50 自学习夜觉分界与夜觉习惯胶囊，午间 12:10 命中午间辅食与亲喂中位 15 分钟。
+	morningGot := DecodeOK[records.SmartDefaults](t, client.Get(t, shanghaiURL))
+	if morningGot.Sleep.SuggestedSubtype == nil || *morningGot.Sleep.SuggestedSubtype != records.SleepSubtypeNight ||
+		morningGot.Sleep.SuggestedDurationMin == nil || *morningGot.Sleep.SuggestedDurationMin != 675 ||
+		!slices.Contains(morningGot.Sleep.NightDurationPresets, 675) {
+		t.Fatalf("清晨 06:50 预期自学习夜觉 675 分钟与动态夜觉胶囊，实际：%+v", morningGot.Sleep)
+	}
+
+	app.Clock.Advance(5*time.Hour + 20*time.Minute) // 12:10
+	lunchGot := DecodeOK[records.SmartDefaults](t, client.Get(t, shanghaiURL))
+	if lunchGot.Feeding.SuggestedSubtype == nil || *lunchGot.Feeding.SuggestedSubtype != records.FeedingSubtypeSolid {
+		t.Fatalf("午间 12:10 预期 feeding.suggested_subtype=solid，实际：%+v", lunchGot.Feeding.SuggestedSubtype)
+	}
+	if lunchGot.Feeding.PredictedSolid == nil ||
+		lunchGot.Feeding.PredictedSolid.Food != "高铁米粉" ||
+		lunchGot.Feeding.PredictedSolid.Amount != "半碗" ||
+		lunchGot.Feeding.PredictedSolid.Confidence != records.ConfidenceHigh {
+		t.Fatalf("午间 12:10 预期高置信预填高铁米粉(半碗)，实际：%+v", lunchGot.Feeding.PredictedSolid)
+	}
+	if lunchGot.Feeding.SuggestedBreastDurationMin != 15 {
+		t.Fatalf("亲喂中位时长预期 15 分钟（不受单次 3 分钟拉偏），实际 %d", lunchGot.Feeding.SuggestedBreastDurationMin)
+	}
+
+	// 2. 下午 15:10：睡眠返回下午长觉 95 分钟与动态时长胶囊；护理每 5 天剪指甲周期到期且绝无大便预填字段。
+	app.Clock.Advance(3 * time.Hour) // 15:10
+	afternoonGot := DecodeOK[records.SmartDefaults](t, client.Get(t, shanghaiURL))
+	if afternoonGot.Sleep.SuggestedSubtype == nil || *afternoonGot.Sleep.SuggestedSubtype != records.SleepSubtypeNap ||
+		afternoonGot.Sleep.SuggestedDurationMin == nil || *afternoonGot.Sleep.SuggestedDurationMin != 95 ||
+		afternoonGot.Sleep.SuggestedDurationReason == "" {
+		t.Fatalf("下午 15:10 预期小睡时段中位数 95 分钟，实际：%+v", afternoonGot.Sleep)
+	}
+	if !slices.Contains(afternoonGot.Sleep.NapDurationPresets, 95) || !slices.Contains(afternoonGot.Sleep.NapDurationPresets, 45) {
+		t.Fatalf("小睡动态习惯胶囊应包含 45 与 95 分钟：%+v", afternoonGot.Sleep.NapDurationPresets)
+	}
+	if afternoonGot.Care.PredictedOther == nil ||
+		afternoonGot.Care.PredictedOther.Title != "剪指甲" ||
+		afternoonGot.Care.PredictedOther.Confidence != records.ConfidenceHigh ||
+		afternoonGot.Care.SuggestedSubtype == nil || *afternoonGot.Care.SuggestedSubtype != records.CareSubtypeOther {
+		t.Fatalf("下午 15:10 预期每 5 天剪指甲周期到期并推荐 other，实际：%+v", afternoonGot.Care)
+	}
+
+	// 3. 晚间 19:40（未洗澡）护理默认子类型切到 bath；睡前 21:05 喂养时段奶量推荐 150 ml。
+	app.Clock.Advance(4*time.Hour + 30*time.Minute) // 19:40
+	bathGot := DecodeOK[records.SmartDefaults](t, client.Get(t, shanghaiURL))
+	if bathGot.Care.SuggestedSubtype == nil || *bathGot.Care.SuggestedSubtype != records.CareSubtypeBath {
+		t.Fatalf("晚间 19:40 未洗应推荐 bath，实际：%+v", bathGot.Care)
+	}
+
+	app.Clock.Advance(1*time.Hour + 25*time.Minute) // 21:05
+	bedtimeGot := DecodeOK[records.SmartDefaults](t, client.Get(t, shanghaiURL))
+	if bedtimeGot.Feeding.SuggestedMilkML == nil || *bedtimeGot.Feeding.SuggestedMilkML != 150 {
+		t.Fatalf("睡前 21:05 预期时段奶量 150 ml，实际：%+v", bedtimeGot.Feeding)
+	}
+
+	// 4. 跨 UTC 日界线验证：写入 12-12 00:30+08:00（12-11 16:30Z）用药，在 12-12 10:00+08:00（12-12 02:00Z）分别按 Asia/Shanghai 与 UTC 查询今日已服状态。
+	app.Clock.Advance(3*time.Hour + 55*time.Minute) // 2026-12-12 01:00+08:00 = 2026-12-11 17:00Z
+	s.AddMedicine("维生素 D3", "1 粒", timeutil.FormatUTC(time.Date(2026, 12, 12, 0, 30, 0, 0, loc)))
+	app.Clock.Advance(9 * time.Hour) // 2026-12-12 10:00+08:00 = 2026-12-12 02:00Z
+	shTZ := DecodeOK[records.SmartDefaults](t, client.Get(t, shanghaiURL))
+	utcTZ := DecodeOK[records.SmartDefaults](t, client.Get(t, babyPath(b.ID, "/records/defaults?tz=UTC")))
+	if len(shTZ.Health.RankedMedicines) == 0 || !shTZ.Health.RankedMedicines[0].TakenToday {
+		t.Fatalf("Asia/Shanghai 下 12-12 00:30+08:00 用药应判定为今日已服：%+v", shTZ.Health.RankedMedicines)
+	}
+	if len(utcTZ.Health.RankedMedicines) == 0 || utcTZ.Health.RankedMedicines[0].TakenToday {
+		t.Fatalf("UTC 下 12-11 16:30Z 用药不应判定为 12-12 今日已服：%+v", utcTZ.Health.RankedMedicines)
 	}
 }
 

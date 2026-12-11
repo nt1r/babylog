@@ -11,9 +11,10 @@ import {
   createQuickRecordDraft,
   isDuplicateMatchingSourceTime,
   type QuickRecordDraft,
+  resolveActiveTimeSuggestions,
 } from '@/components/quick-record/codecs/draft';
-import { resolveHealthPresets } from '@/components/quick-record/codecs/health';
-import { computeSleepDurationMin } from '@/components/quick-record/codecs/sleep';
+import { resolveHealthPresets, resolveTemperaturePresets } from '@/components/quick-record/codecs/health';
+import { computeSleepDurationMin, resolveSleepDurationPresets } from '@/components/quick-record/codecs/sleep';
 import { FeedingFields } from '@/components/quick-record/feeding-fields';
 import { HealthFields } from '@/components/quick-record/health-fields';
 import { SleepFields } from '@/components/quick-record/sleep-fields';
@@ -124,9 +125,17 @@ export function QuickRecordDrawer({ open, onOpenChangeComplete }: QuickRecordDra
   const todayMaxDate = format(new Date(), 'yyyy-MM-dd');
   const sleepDurationMin = computeSleepDurationMin(draft.sleep);
 
-  const feedingPresets = resolveFeedingPresets(defaults);
+  const allowLivePredictions = intent.mode === 'create' && !intent.initialAnchor;
+  const feedingPresets = resolveFeedingPresets(defaults, allowLivePredictions);
   const careOtherPresets = resolveCarePresets(defaults);
   const medicinePresets = resolveHealthPresets(defaults);
+  const temperaturePresets = resolveTemperaturePresets(defaults, allowLivePredictions);
+  const sleepDurationPresets = resolveSleepDurationPresets(draft.sleep.subtype, defaults);
+  const activeTimeSuggestions = resolveActiveTimeSuggestions(draft, intent, defaults);
+  const activeSuggestedMedicineName =
+    allowLivePredictions && defaults?.health.predicted_medicine?.confidence === 'high'
+      ? defaults.health.predicted_medicine.name
+      : undefined;
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -282,10 +291,11 @@ export function QuickRecordDrawer({ open, onOpenChangeComplete }: QuickRecordDra
                   <button
                     key={item.id}
                     type="button"
+                    disabled={saveMutation.isPending}
                     aria-pressed={selected}
                     onClick={() => selectCategory(item.id)}
                     className={cn(
-                      'flex h-10 cursor-pointer items-center justify-center gap-1 rounded-xl border px-1.5 text-[13px] font-medium whitespace-nowrap transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring sm:gap-1.5 sm:px-2',
+                      'flex h-10 cursor-pointer items-center justify-center gap-1 rounded-xl border px-1.5 text-[13px] font-medium whitespace-nowrap transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50 sm:gap-1.5 sm:px-2',
                       selected
                         ? item.activeClass
                         : 'border-border/75 bg-card text-muted-foreground hover:bg-muted/60 hover:text-foreground',
@@ -306,6 +316,7 @@ export function QuickRecordDrawer({ open, onOpenChangeComplete }: QuickRecordDra
               solidPresets={feedingPresets.solidPresets}
               lastBreastSide={feedingPresets.lastBreastSide}
               suggestedBreastSide={feedingPresets.suggestedBreastSide}
+              disabled={saveMutation.isPending}
               onChange={(patch) => updateDraft((prev) => ({ ...prev, feeding: { ...prev.feeding, ...patch } }))}
             />
           ) : null}
@@ -315,12 +326,14 @@ export function QuickRecordDrawer({ open, onOpenChangeComplete }: QuickRecordDra
               state={draft.sleep}
               maxDate={todayMaxDate}
               durationMin={sleepDurationMin}
+              durationPresets={sleepDurationPresets}
               subtypeLocked={draft.sleepSubtypeLocked}
+              disabled={saveMutation.isPending}
               onSubtypeSelect={(subtype) =>
                 updateDraft((prev) => ({
                   ...prev,
                   sleepSubtypeLocked: true,
-                  sleep: { ...prev.sleep, subtype },
+                  sleep: { ...prev.sleep, subtype, durationHint: undefined },
                 }))
               }
               onChange={(patch) => updateDraft((prev) => ({ ...prev, sleep: { ...prev.sleep, ...patch } }))}
@@ -331,6 +344,7 @@ export function QuickRecordDrawer({ open, onOpenChangeComplete }: QuickRecordDra
             <CareFields
               state={draft.care}
               otherPresets={careOtherPresets}
+              disabled={saveMutation.isPending}
               onChange={(patch) => updateDraft((prev) => ({ ...prev, care: { ...prev.care, ...patch } }))}
             />
           ) : null}
@@ -338,7 +352,11 @@ export function QuickRecordDrawer({ open, onOpenChangeComplete }: QuickRecordDra
           {draft.category === 'health' ? (
             <HealthFields
               state={draft.health}
+              temperaturePresets={temperaturePresets}
               medicinePresets={medicinePresets}
+              showDoneTodayMarks={allowLivePredictions}
+              activeSuggestedMedicineName={activeSuggestedMedicineName}
+              disabled={saveMutation.isPending}
               onChange={(patch) => updateDraft((prev) => ({ ...prev, health: { ...prev.health, ...patch } }))}
             />
           ) : null}
@@ -349,6 +367,7 @@ export function QuickRecordDrawer({ open, onOpenChangeComplete }: QuickRecordDra
               dateStr={draft.dateStr}
               timeStr={draft.timeStr}
               maxDate={todayMaxDate}
+              timeSuggestions={activeTimeSuggestions}
               anchored={isAnchored}
               defaultExpanded={isAnchored}
               resetKey={timeResetKey}
@@ -370,6 +389,7 @@ export function QuickRecordDrawer({ open, onOpenChangeComplete }: QuickRecordDra
               id="quick-record-note"
               value={draft.note}
               maxLength={500}
+              disabled={saveMutation.isPending}
               onChange={(event) => updateDraft((prev) => ({ ...prev, note: event.target.value }))}
               placeholder="记录宝宝的精神状态、吐奶情况或小变化…"
             />
