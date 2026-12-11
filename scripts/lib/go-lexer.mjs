@@ -233,6 +233,18 @@ function runSelfTest() {
 }
 
 const isDirectEntry = process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
-if (isDirectEntry && process.argv.includes('--self-test')) {
-  runSelfTest();
+if (isDirectEntry) {
+  const args = process.argv.slice(2);
+  let selfTest = false;
+  for (const arg of args) {
+    if (arg === '--self-test') {
+      selfTest = true;
+    } else {
+      console.error(`未知参数：${arg}（仅支持 --self-test）`);
+      process.exit(1);
+    }
+  }
+  if (selfTest) {
+    runSelfTest();
+  }
 }

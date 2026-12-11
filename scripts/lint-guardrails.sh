@@ -15,6 +15,9 @@ done
 
 if command -v shellcheck >/dev/null 2>&1; then
   shellcheck scripts/*.sh .githooks/*
+elif [ "${CI:-}" = "true" ]; then
+  echo 'shellcheck is required in CI to lint shell scripts and git hooks' >&2
+  exit 1
 fi
 
 # 1.1 前端依赖版本必须精确固定（禁止 ^ / ~ / * / 范围符，避免隐式漂移）
@@ -181,6 +184,35 @@ node scripts/run-ui-preview.mjs --self-test
 node scripts/check-ocr-rules.mjs --self-test
 node scripts/check-ocr-rules.mjs
 
+# 9.5 测试防静默跳过守卫、Go 覆盖率棘轮与 PR 测试配套提醒脚本自检
+node scripts/check-go-test-guard.mjs --self-test
+node scripts/check-web-test-guard.mjs --self-test
+node scripts/check-go-coverage.mjs --self-test
+node scripts/check-pr-test-advisory.mjs --self-test
+
+# 9.6 校验工程门禁与测试守卫脚本遇未知 --flag 均返回非零退出码，防止参数拼写错误静默回退
+for script in \
+  scripts/lib/go-lexer.mjs \
+  scripts/check-spec-refs.mjs \
+  scripts/check-comments.mjs \
+  scripts/lib/release-meta.mjs \
+  scripts/audit-api-contract.mjs \
+  scripts/run-ui-preview.mjs \
+  scripts/check-ocr-rules.mjs \
+  scripts/check-go-test-guard.mjs \
+  scripts/check-web-test-guard.mjs \
+  scripts/check-go-coverage.mjs \
+  scripts/check-pr-test-advisory.mjs; do
+  if node "$script" --__unknown_guardrail_flag__ >/dev/null 2>&1; then
+    printf 'Script must exit non-zero on unknown flag: %s\n' "$script" >&2
+    exit 1
+  fi
+done
+if ./scripts/smoke-binary.sh --__unknown_guardrail_flag__ >/dev/null 2>&1; then
+  echo 'Script must exit non-zero on unknown flag: scripts/smoke-binary.sh' >&2
+  exit 1
+fi
+
 # 10. Go 后端跨表直接访问门禁（使用 .Table("...") 须同行标注 `// cross-table:` 说明事务意图，防止静默越界或重复查库）
 if grep -rnE --include='*.go' --exclude='*_test.go' '\.Table\("' backend/internal/ | grep -v '// cross-table:'; then
   echo 'Cross-table GORM .Table("...") access requires an inline // cross-table: justification comment' >&2
@@ -240,10 +272,10 @@ if [ -n "$bad_src_sqlite" ]; then
 fi
 
 if command -v git >/dev/null 2>&1 && git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-  tracked_disallowed=$(git ls-files -- '*.sqlite' '*.sqlite-wal' '*.sqlite-shm' '*__temp_preview__*' '*.test.tsx' '*.spec.ts' '*.spec.tsx' '*.test.js' '*.spec.js')
+  tracked_disallowed=$(git ls-files -- '*.sqlite' '*.sqlite-wal' '*.sqlite-shm' '*__temp_preview__*' '*.test.tsx' '*.spec.ts' '*.spec.tsx' '*.test.js' '*.spec.js' '.vitest')
   tracked_stray_test_ts=$(git ls-files -- '*.test.ts' | awk '!/^tests\//')
   if [ -n "$tracked_disallowed" ] || [ -n "$tracked_stray_test_ts" ]; then
-    printf 'Disallowed SQLite, stray frontend test, or temporary preview files must not be tracked by Git:\n%s\n%s\n' "$tracked_disallowed" "$tracked_stray_test_ts" >&2
+    printf 'Disallowed SQLite, Vitest cache, stray frontend test, or temporary preview files must not be tracked by Git:\n%s\n%s\n' "$tracked_disallowed" "$tracked_stray_test_ts" >&2
     exit 1
   fi
 fi

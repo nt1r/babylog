@@ -35,8 +35,8 @@ jobs:
       - name: Typecheck
         run: pnpm check
 
-      - name: Unit tests (Vitest)
-        run: pnpm test:web
+      - name: Unit tests & guard (Vitest)
+        run: pnpm test:web:guard
 
       - name: Build frontend static assets
         run: pnpm build:web
@@ -61,13 +61,21 @@ jobs:
           cache-scope: backend
           install-staticcheck: "true"
 
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version-file: ".node-version"
+
       - name: Go lint & staticcheck
         env:
           BABYLOG_REQUIRE_CACHED_STATICCHECK: "true"
         run: ./scripts/lint-go.sh
 
-      - name: Backend unit & integration tests
-        run: ./scripts/test-go.sh
+      - name: Backend tests & anti-skip guard
+        run: node scripts/check-go-test-guard.mjs
+
+      - name: Go coverage ratchet
+        run: node scripts/check-go-coverage.mjs
 
   backend-race:
     name: Go Race Tests
@@ -104,7 +112,30 @@ jobs:
           # build-server.sh 使用 -trimpath，其 Go build action ID 与普通 go test 不同，须独立缓存作用域。
           cache-scope: build
 
-      - name: Build single binary with embedded frontend
+      - name: Build single binary with embedded frontend & smoke test
         run: |
           ./scripts/build-server.sh
           ./bin/babylog version
+          ./scripts/smoke-binary.sh ./bin/babylog
+
+  test-change-advisory:
+    name: Test Change Advisory
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version-file: ".node-version"
+
+      - name: Check test change advisory
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: node scripts/check-pr-test-advisory.mjs

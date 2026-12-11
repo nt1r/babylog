@@ -76,8 +76,8 @@ jobs:
       - name: Typecheck
         run: pnpm check
 
-      - name: Unit tests (Vitest)
-        run: pnpm test:web
+      - name: Unit tests & guard (Vitest)
+        run: pnpm test:web:guard
 
       - name: Build frontend static assets
         run: pnpm build:web
@@ -103,13 +103,21 @@ jobs:
           cache-scope: backend
           install-staticcheck: "true"
 
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version-file: ".node-version"
+
       - name: Go lint & staticcheck
         env:
           BABYLOG_REQUIRE_CACHED_STATICCHECK: "true"
         run: ./scripts/lint-go.sh
 
-      - name: Backend tests
-        run: ./scripts/test-go.sh
+      - name: Backend tests & anti-skip guard
+        run: node scripts/check-go-test-guard.mjs
+
+      - name: Go coverage ratchet
+        run: node scripts/check-go-coverage.mjs
 
   verify-backend-race:
     name: Verify Go Race Tests
@@ -188,6 +196,10 @@ jobs:
 
           cp LICENSE README.md "$STAGE_DIR/"
           tar -czf "${OUT_DIR}/babylog_${TAG}_${GOOS}_${GOARCH}.tar.gz" -C "$STAGE_DIR" babylog LICENSE README.md
+
+      - name: Smoke test linux/amd64 release binary
+        if: matrix.goos == 'linux' && matrix.goarch == 'amd64'
+        run: ./scripts/smoke-binary.sh "${RUNNER_TEMP}/pkg-linux-amd64/babylog"
 
       - name: Upload target archive
         uses: actions/upload-artifact@v7

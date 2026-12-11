@@ -644,14 +644,25 @@ export function useDemo(d: Demo) {
 const isEntrypoint = process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href;
 
 if (isEntrypoint) {
-  const args = new Set(process.argv.slice(2));
-  if (args.has('--self-test')) {
+  let runSelfTestFlag = false;
+  let strict = false;
+  for (const arg of process.argv.slice(2)) {
+    if (arg === '--self-test') {
+      runSelfTestFlag = true;
+    } else if (arg === '--strict') {
+      strict = true;
+    } else {
+      console.error(`未知参数：${arg}（仅支持 --self-test 或 --strict）`);
+      process.exit(1);
+    }
+  }
+
+  if (runSelfTestFlag) {
     runSelfTest();
     console.log('audit-api-contract: self-test passed');
     process.exit(0);
   }
 
-  const strict = args.has('--strict');
   const result = runAudit();
 
   console.log(`=== 前后端 API 契约只读审计 ===`);

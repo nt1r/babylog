@@ -43,8 +43,8 @@
     },
     {
       "path": "{scripts,.githooks}/**",
-      "rule": "这是 BabyLog 工程脚本、静态门禁与本地 Git Hooks（含 scripts/*.sh、scripts/*.mjs、scripts/check-go-dead-exports.go 与 .githooks/*）。本项目规则优先于合并的系统规则；*.sh 与 .githooks/* 的 sh -n、可执行权限、shellcheck，scripts/*.mjs 的 Biome，scripts/check-go-dead-exports.go 的 gofmt/go vet，以及全部脚本与 Hooks 的机械注释格式已由 pnpm lint 保障，不要重复报告。重点检查脚本安全与门禁可靠性：\n1. Shell 参数引用与可移植性：遵循 POSIX sh（#!/bin/sh 与 set -eu），变量与路径参数严格加双引号防分词/通配与选项注入；跨目录调用时的相对路径须基于调用方工作目录解析，不隐式假设脚本所在目录为 cwd。\n2. 退出码、错误传播与清理逻辑：门禁或构建失败必须返回非零退出码并向 stderr 输出明确诊断，禁止滥用 || true 静默吞错；临时文件/目录须建在系统临时目录并配 trap 清理，绝不向仓库或 Git 索引残留临时产物。\n3. 门禁自检与工具边界：新增或修改正则/词法/配置校验脚本时，核查 --self-test 同时覆盖词边界正向防误报用例与缩进/多行/边界负向用例，且遇未知 --flag 返回非零退出码不得静默回退；调用本地工具须经 package.json 脚本或 pnpm exec，不假设 devDependencies 位于全局 PATH，也不擅自执行全局安装。\n4. 语境级历史叙事注释：拦截语义级变更旁白、与当前门禁逻辑不符的过时说明及纯复述代码的无增量注释。",
-      "merge_system_rule": true
+      "rule": "这是 BabyLog 工程脚本、静态门禁、配置基线与本地 Git Hooks（含 scripts/*.sh、scripts/*.mjs、scripts/*.json、scripts/check-go-dead-exports.go 与 .githooks/*）。*.sh 与 .githooks/* 的 sh -n、可执行权限、shellcheck，scripts/*.mjs 与 *.json 的 Biome，scripts/check-go-dead-exports.go 的 gofmt/go vet，全量门禁脚本的未知 --flag 拒绝，以及机械注释格式已由 pnpm lint 保障，不要重复报告。重点检查脚本安全、跨平台可靠性与语义质量：\n1. POSIX Shell 跨平台与子进程回收：遵循 POSIX sh（#!/bin/sh 与 set -eu），变量与路径参数严格加双引号防分词/通配与选项注入；跨目录调用时的相对路径须基于调用方工作目录解析；校验后台子进程退出须用 wait 配合超时看门狗直接回收并读取退出码（禁止在 Linux dash 等不异步回收僵尸子进程的 Shell 中以 kill -0 轮询判退出），trap 清理须防重入且确保零进程/临时目录残留。\n2. 退出码、错误传播与凭据安全：门禁或构建失败必须返回非零退出码并向 stderr 输出完整诊断（含子进程/编译/包级错误输出），禁止滥用 || true 静默吞错；严禁向日志或 stderr 输出原始 Cookie、Token 或密码等凭据；网络请求须设置超时并对分页/跳转链接执行同源校验，防止携带 Authorization 跨源泄露。\n3. 门禁自检、工具边界与代码整洁：新增或修改正则/词法/配置校验脚本时，核查 --self-test 同时覆盖词边界正向防误报用例与缩进/多行/边界负向用例；调用本地工具须经 package.json 脚本或 pnpm exec，不假设 devDependencies 位于全局 PATH，也不擅自执行全局安装；顺带拦截明显拼写错误、死代码及临时资源未释放隐患。\n4. 语境级历史叙事注释：拦截语义级变更旁白、与当前门禁逻辑不符的过时说明及纯复述代码的无增量注释。",
+      "merge_system_rule": false
     },
     {
       "path": ".github/workflows/**/*.{yml,yaml}",
