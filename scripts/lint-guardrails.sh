@@ -3,8 +3,8 @@
 
 set -eu
 
-# 1. Shell 脚本与 Git Hooks 语法、可执行权限及 ShellCheck 静态检查
-for f in scripts/*.sh .githooks/*; do
+# 1. Shell 脚本（含 scripts/ci/）与 Git Hooks 语法、可执行权限及 ShellCheck 静态检查
+for f in scripts/*.sh scripts/ci/*.sh .githooks/*; do
   [ -f "$f" ] || continue
   sh -n "$f"
   if [ ! -x "$f" ]; then
@@ -14,11 +14,33 @@ for f in scripts/*.sh .githooks/*; do
 done
 
 if command -v shellcheck >/dev/null 2>&1; then
-  shellcheck scripts/*.sh .githooks/*
+  shellcheck scripts/*.sh scripts/ci/*.sh .githooks/*
 elif [ "${CI:-}" = "true" ]; then
   echo 'shellcheck is required in CI to lint shell scripts and git hooks' >&2
   exit 1
 fi
+
+# 1.0 POSIX trap 信号吞噬门禁：禁止单条 trap 同时绑定 EXIT 与 HUP/INT/TERM（须拆分为 trap ... EXIT 与 trap 'exit 129/130/143' 防止吞信号或重入清理）
+node -e '
+const fs = require("node:fs");
+const bad = [];
+const combinedTrapRe = /^\s*trap\s+(?!-\s)(?!\x27\x27\s)(?!""\s).*\b(?:EXIT\b.*\b(?:HUP|INT|TERM)|(?:HUP|INT|TERM)\b.*\bEXIT)\b/;
+for (const file of process.argv.slice(1)) {
+  if (!fs.existsSync(file) || !fs.statSync(file).isFile()) continue;
+  const lines = fs.readFileSync(file, "utf8").split(/\r?\n/);
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (/^\s*#/.test(line)) continue;
+    if (combinedTrapRe.test(line)) {
+      bad.push(file + ":" + (i + 1) + ": " + line.trim());
+    }
+  }
+}
+if (bad.length > 0) {
+  console.error("Do not combine EXIT with HUP/INT/TERM in a single trap (split trap cleanup EXIT + trap '\''exit 129/130/143'\''):\n  " + bad.join("\n  "));
+  process.exit(1);
+}
+' -- scripts/*.sh scripts/ci/*.sh .githooks/*
 
 # 1.1 前端依赖版本必须精确固定（禁止 ^ / ~ / * / 范围符，避免隐式漂移）
 node -e '
@@ -184,11 +206,12 @@ node scripts/run-ui-preview.mjs --self-test
 node scripts/check-ocr-rules.mjs --self-test
 node scripts/check-ocr-rules.mjs
 
-# 9.5 测试防静默跳过守卫、Go 覆盖率棘轮与 PR 测试配套提醒脚本自检
+# 9.5 测试防静默跳过守卫、Go 覆盖率棘轮、PR 测试配套提醒与 CI 工作流契约自检
 node scripts/check-go-test-guard.mjs --self-test
 node scripts/check-web-test-guard.mjs --self-test
 node scripts/check-go-coverage.mjs --self-test
 node scripts/check-pr-test-advisory.mjs --self-test
+node scripts/ci/test-workflow-execution.mjs
 
 # 9.6 校验工程门禁与测试守卫脚本遇未知 --flag 均返回非零退出码，防止参数拼写错误静默回退
 for script in \
@@ -202,16 +225,22 @@ for script in \
   scripts/check-go-test-guard.mjs \
   scripts/check-web-test-guard.mjs \
   scripts/check-go-coverage.mjs \
-  scripts/check-pr-test-advisory.mjs; do
+  scripts/check-pr-test-advisory.mjs \
+  scripts/ci/test-workflow-execution.mjs; do
   if node "$script" --__unknown_guardrail_flag__ >/dev/null 2>&1; then
     printf 'Script must exit non-zero on unknown flag: %s\n' "$script" >&2
     exit 1
   fi
 done
-if ./scripts/smoke-binary.sh --__unknown_guardrail_flag__ >/dev/null 2>&1; then
-  echo 'Script must exit non-zero on unknown flag: scripts/smoke-binary.sh' >&2
-  exit 1
-fi
+for sh_script in \
+  scripts/smoke-binary.sh \
+  scripts/ci/changed-files.sh \
+  scripts/ci/detect-changes.sh; do
+  if "./$sh_script" --__unknown_guardrail_flag__ >/dev/null 2>&1; then
+    printf 'Script must exit non-zero on unknown flag: %s\n' "$sh_script" >&2
+    exit 1
+  fi
+done
 
 # 10. Go 后端跨表直接访问门禁（使用 .Table("...") 须同行标注 `// cross-table:` 说明事务意图，防止静默越界或重复查库）
 if grep -rnE --include='*.go' --exclude='*_test.go' '\.Table\("' backend/internal/ | grep -v '// cross-table:'; then

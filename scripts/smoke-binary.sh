@@ -65,7 +65,7 @@ stop_kill_watchdog() {
 }
 
 cleanup() {
-  trap - EXIT INT TERM
+  trap - EXIT HUP INT TERM
   stop_kill_watchdog
   if [ -n "$SERVER_PID" ]; then
     kill -TERM "$SERVER_PID" 2>/dev/null || true
@@ -76,7 +76,10 @@ cleanup() {
   fi
   rm -rf "$TMP_DIR"
 }
-trap cleanup EXIT INT TERM
+trap cleanup EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 # 清除静态目录与工作目录覆写并在全新空目录内运行，确保 GET / 只能命中二进制内嵌的 embedwebui 资源。
 unset BABYLOG_DIST_DIR BABYLOG_WORK_DIR BABYLOG_COOKIE_SECURE

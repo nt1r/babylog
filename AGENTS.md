@@ -4,7 +4,7 @@
 
 ## 文档指针（按需读取）
 
-- **代码审查、前端交互/视觉改动、维护中文注释或 Go 跨模块改动** → 先读 `CODING_STANDARDS.md`
+- **代码审查、前端交互/视觉改动、维护中文注释、工程门禁脚本或 Go 跨模块改动** → 先读 `CODING_STANDARDS.md`
 - **新增、修改或审查测试，或制定 OpenSpec `test-plan.md`** → 先读 `docs/testing-guide.md`
 - **架构设计、模块命名、核对业务术语或既有架构权衡** → 先读 `GLOSSARY.md` 与 `docs/adr/`
 - **调整视觉样式、亮暗主题或分类色 Token** → 先读 `docs/design-system.md`
@@ -51,6 +51,6 @@
 | **仅前端 `src/` 或 `tests/`** | `CODING_STANDARDS.md`（视觉/配色增读 `docs/design-system.md`；单测增读 `docs/testing-guide.md`；免登录预览增读 `docs/temp-verification.md`） | `pnpm lint:web && pnpm lint:guardrails && pnpm check && pnpm test:web && pnpm build:web`（增改路由时同步提交 `src/routeTree.gen.ts`） |
 | **仅后端 `backend/`** | `CODING_STANDARDS.md`（测试增读 `docs/testing-guide.md`） | `pnpm lint:go && pnpm lint:guardrails && pnpm test:go`（并发/锁/事务补跑 `pnpm test:race`） |
 | **跨端 / OpenSpec 契约变更** | `CODING_STANDARDS.md`、`docs/testing-guide.md`、`openspec/specs/` 对应规格（架构/术语查 `GLOSSARY.md` 与 `docs/adr/`） | `pnpm verify`（依次执行 `lint -> check -> test -> build:web`；跨模块重构或发版相关补跑 `pnpm test:race && pnpm build`） |
-| **仅文档 / 模板 / CI 配置** | 变更目标对应规范文档（流程/发版见 `CONTRIBUTING.md`） | 纯 Markdown 免跑重型构建；触及 `openspec/`、`scripts/`、`.githooks/`、`.opencodereview/` 跑 `pnpm lint:guardrails`；改 `.github/**/*.yml`、`.opencodereview/*.json`、`.mjs` 或根 JSON/YAML 补跑 `pnpm lint:web`；改 Go 检查脚本补跑 `pnpm lint:go` |
+| **仅文档 / 模板 / CI 配置** | 变更目标对应规范文档（流程/发版见 `CONTRIBUTING.md`） | 纯 Markdown 免跑重型构建；触及 `openspec/`、`scripts/`、`.githooks/`、`.opencodereview/`、`.github/` 跑 `pnpm lint:guardrails`；改 `.github/**/*.yml`、`.opencodereview/*.json`、`.mjs` 或根 JSON/YAML 补跑 `pnpm lint:web`；改 Go 检查脚本补跑 `pnpm lint:go` |
 
 > 提交前可选防跳过守卫、Go 覆盖率棘轮与单二进制冒烟命令见 `docs/testing-guide.md` §9；非交互式校验可加 `CI=true` 前缀（如 `CI=true pnpm verify`）以关闭 Vitest 进度动画减少输出噪声。
