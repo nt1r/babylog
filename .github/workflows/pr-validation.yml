@@ -83,8 +83,10 @@ jobs:
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         with:
           script: |
+            // ===== 作者校验核心 =====
             const ALLOWED_BOT_LOGINS = new Set(['dependabot[bot]', 'github-actions[bot]']);
             const ALLOWED_BOT_EMAIL_RE = /^(?:\d+\+)?(?:dependabot|github-actions)\[bot\]@users\.noreply\.github\.com$/i;
+            const MAX_CELL_LENGTH = 120;
 
             function isSameRepoReleaseMergePr(pr) {
               const headRepo = pr?.head?.repo?.full_name;
@@ -98,13 +100,25 @@ jobs:
               );
             }
 
+            // 清洗并截断不可信提交元数据，防止外部 fork PR 在作者名或邮箱中注入 Markdown/HTML/@mention 或撑破评论表格。
             function sanitizeInlineCell(value) {
-              return String(value ?? '')
-                .replace(/[\r\n]+/g, ' ')
+              const cleaned = String(value ?? '')
+                .replace(/[\r\n\t]+/g, ' ')
                 .replace(/[|`<>]/g, (ch) => ({ '|': '\\|', '`': "'", '<': '&lt;', '>': '&gt;' }[ch]))
                 .trim();
+              if (!cleaned) return '(empty)';
+              return cleaned.length > MAX_CELL_LENGTH ? `${cleaned.slice(0, MAX_CELL_LENGTH)}...` : cleaned;
             }
 
+            function formatUnlinkedCommitRow(commit) {
+              const shortSha = sanitizeInlineCell(String(commit?.sha || '').slice(0, 7) || 'unknown');
+              const name = sanitizeInlineCell(commit?.commit?.author?.name || '(unknown)');
+              const email = sanitizeInlineCell(commit?.commit?.author?.email || '(unknown)');
+              return `| \`${shortSha}\` | \`${name}\` | \`${email}\` |`;
+            }
+
+            // 下方横幅为 scripts/ci/test-pr-body-validation.mjs 提取生产核心脚本的固定切片锚点，不得修改文案。
+            // ===== 评论包装 =====
             const { owner, repo } = context.repo;
             const pr = context.payload.pull_request;
             const prNumber = pr.number;
@@ -117,7 +131,13 @@ jobs:
                 issue_number: prNumber,
                 per_page: 100,
               });
-              return comments.find((c) => typeof c.body === 'string' && c.body.includes(marker));
+              // 仅匹配 github-actions[bot] 自身评论，防止人工或外部 fork 评论携带 marker 误触发覆写。
+              return comments.find(
+                (c) =>
+                  c.user?.login === 'github-actions[bot]' &&
+                  typeof c.body === 'string' &&
+                  c.body.includes(marker)
+              );
             }
 
             const authorLogin = pr?.user?.login || '';
@@ -166,14 +186,7 @@ jobs:
               return;
             }
 
-            const details = unlinked
-              .map((c) => {
-                const shortSha = String(c.sha || '').slice(0, 7);
-                const name = sanitizeInlineCell(c.commit?.author?.name || '(unknown)');
-                const email = sanitizeInlineCell(c.commit?.author?.email || '(unknown)');
-                return `| \`${shortSha}\` | ${name} | \`${email}\` |`;
-              })
-              .join('\n');
+            const details = unlinked.map(formatUnlinkedCommitRow).join('\n');
 
             const body = [
               marker,
@@ -279,7 +292,8 @@ jobs:
               let fenceLen = 0;
               for (const line of text.split('\n')) {
                 if (!fenceChar) {
-                  const open = line.match(/^\s*(`{3,}|~{3,})/);
+                  // 按 CommonMark §4.5 区分反引号围栏（信息串不得再含反引号，防止单行 ```cmd``` 被误判为未闭合围栏）与波浪线围栏。
+                  const open = line.match(/^\s*(`{3,})[^`]*$/) || line.match(/^\s*(~{3,}).*$/);
                   if (open) {
                     fenceChar = open[1][0];
                     fenceLen = open[1].length;
@@ -297,9 +311,9 @@ jobs:
               return out.join('\n');
             }
 
-            // 按 ## 标题切段（### 不算段边界；标题精确匹配，剥首尾空白）。
+            // 按 ## 标题切段（### 不算段边界；使用无原型对象防止 ## constructor / ## toString 碰撞崩溃）。
             function splitSections(body) {
-              const sections = {};
+              const sections = Object.create(null);
               let current = null;
               for (const line of body.split('\n')) {
                 const m = line.match(/^## (.*?)\s*$/);
@@ -315,6 +329,27 @@ jobs:
 
             function sectionText(sections, name) {
               return (sections[name] || []).join('\n').trim();
+            }
+
+            // 按非转义竖线拆解 Markdown 表格单元格（忽略单元格内转义的 \|），防止列偏移绕过 R7/R8。
+            function splitTableCells(row) {
+              let s = row.trim();
+              if (s.startsWith('|')) s = s.slice(1);
+              const cells = [];
+              let cur = '';
+              for (let i = 0; i < s.length; i += 1) {
+                if (s[i] === '\\' && i + 1 < s.length && s[i + 1] === '|') {
+                  cur += '|';
+                  i += 1;
+                } else if (s[i] === '|') {
+                  cells.push(cur.trim());
+                  cur = '';
+                } else {
+                  cur += s[i];
+                }
+              }
+              if (cur.trim() !== '') cells.push(cur.trim());
+              return cells;
             }
 
             // 段内 checkbox 行计数（模板用 `- [ ]`，容忍 `* [ ]`；blockquote 前缀不计入）。
@@ -409,7 +444,7 @@ jobs:
                 } else {
                   const dataRows = rows.slice(sepIdx + 1);
                   const filled = dataRows.some((l) => {
-                    const cells = l.trim().replace(/^\||\|$/g, '').split('|').map((c) => c.trim());
+                    const cells = splitTableCells(l);
                     return cells.length >= 2 && cells[1] !== '' && cells[1] !== '—';
                   });
                   if (!filled) {
@@ -421,14 +456,14 @@ jobs:
                   }
                   // Related issues 列允许留空或占位「—」；但若出现关闭词则必须全部配齐 #<issue号>（支持可选 owner/repo#N）。
                   const badKeywordCell = dataRows.some((l) => {
-                    const cells = l.trim().replace(/^\||\|$/g, '').split('|').map((c) => c.trim());
+                    const cells = splitTableCells(l);
                     if (cells.length < 3) return false;
                     const col = cells[2];
                     const keywordMatches = col.match(/\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\b/gi) || [];
                     if (keywordMatches.length === 0) return false;
                     const validMatches =
                       col.match(
-                        /\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?):?\s+(?:[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)?#\d+\b/gi
+                        /\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?):?[ \t]+(?:[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)?#\d+\b/gi
                       ) || [];
                     return validMatches.length < keywordMatches.length;
                   });
@@ -442,9 +477,9 @@ jobs:
                 }
               }
 
-              // R8 全文级关键词合法性（blocking）：正文任何位置出现关闭词 + # 但缺少数字编号。
+              // R8 全文级关键词合法性（blocking）：同行出现关闭词 + # 但缺少数字编号（限定同行空白 [ \t]+，避免段尾英文词跨行命中下段 ## 标题）。
               const malformedKeyword =
-                /\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?):?\s+(?:[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)?#(?!\d)/i.test(
+                /\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?):?[ \t]+(?:[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)?#(?!\d)/i.test(
                   body
                 );
               if (malformedKeyword) {
@@ -470,20 +505,26 @@ jobs:
               return { violations, advisories };
             }
 
+            // 下方横幅为 scripts/ci/test-pr-body-validation.mjs 提取生产核心脚本的固定切片锚点，不得修改文案。
             // ===== 评论包装 =====
             const { owner, repo } = context.repo;
             const pr = context.payload.pull_request;
             const prNumber = pr.number;
             const marker = '<!-- pr-validation-body-check -->';
 
-            // 全量分页查询历史评论，确保超一页时仍可定位 marker 评论避免重复建评。
+            // 全量分页查询历史评论，仅匹配 github-actions[bot] 自身评论以避免重复建评或被外部评论冒充。
             const comments = await github.paginate(github.rest.issues.listComments, {
               owner,
               repo,
               issue_number: prNumber,
               per_page: 100,
             });
-            const existing = comments.find((c) => typeof c.body === 'string' && c.body.includes(marker));
+            const existing = comments.find(
+              (c) =>
+                c.user?.login === 'github-actions[bot]' &&
+                typeof c.body === 'string' &&
+                c.body.includes(marker)
+            );
 
             async function upsertComment(commentBody) {
               if (existing) {
