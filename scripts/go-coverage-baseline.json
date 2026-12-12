@@ -5,6 +5,7 @@
     "internal/auth": 77.2,
     "internal/baby": 88.2,
     "internal/config": 90.6,
+    "internal/dailylog": 90.0,
     "internal/dashboard": 95.6,
     "internal/database": 68.6,
     "internal/export": 87.3,

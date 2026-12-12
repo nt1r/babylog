@@ -320,6 +320,56 @@ function appendGitHubStepSummary(markdown) {
   fs.appendFileSync(summaryPath, `\n${markdown}`, 'utf8');
 }
 
+/**
+ * 扫描 backend/internal 下包含非测试 Go 源码的包目录（返回类似 `internal/dailylog` 的相对路径）。
+ * @param {string} backendInternalDir
+ */
+export function discoverInternalGoPackages(backendInternalDir) {
+  /** @type {string[]} */
+  const packages = [];
+  const walk = (dir, relPrefix) => {
+    if (!fs.existsSync(dir)) return;
+    const entries = fs.readdirSync(dir, { withFileTypes: true });
+    const hasProdGo = entries.some((e) => e.isFile() && e.name.endsWith('.go') && !e.name.endsWith('_test.go'));
+    if (hasProdGo && relPrefix) {
+      packages.push(relPrefix);
+    }
+    for (const entry of entries) {
+      if (!entry.isDirectory()) continue;
+      const nextRel = relPrefix ? `${relPrefix}/${entry.name}` : entry.name;
+      walk(path.join(dir, entry.name), nextRel);
+    }
+  };
+  walk(backendInternalDir, 'internal');
+  return packages.sort();
+}
+
+/**
+ * 零测试开销核对 backend/internal 生产包目录与覆盖率基线登记表是否完全同步（防漏登记新包或残留已删包）。
+ * @param {string[]} discoveredPackages
+ * @param {ReturnType<typeof parseCoverageBaseline>} baseline
+ */
+export function checkPackageRegistry(discoveredPackages, baseline) {
+  /** @type {string[]} */
+  const errors = [];
+  const discoveredSet = new Set(discoveredPackages);
+
+  for (const pkg of discoveredPackages) {
+    if (baseline.excludeSet.has(pkg)) continue;
+    if (!Object.hasOwn(baseline.packages, pkg)) {
+      errors.push(
+        `发现未登记覆盖率基线的新增生产包 ${pkg}（请在 scripts/go-coverage-baseline.json 的 packages 或 exclude 中登记）`,
+      );
+    }
+  }
+  for (const pkg of Object.keys(baseline.packages)) {
+    if (!discoveredSet.has(pkg)) {
+      errors.push(`基线中声明的生产包 ${pkg} 在 backend/internal 下不存在（请清理或核对目录名）`);
+    }
+  }
+  return { ok: errors.length === 0, errors };
+}
+
 /** 执行纯内存边界自检，覆盖跨包块合并、精确分数比较、排除包、新增未登记包与缺失包场景。 */
 function runSelfTest() {
   const baseline = parseCoverageBaseline({
@@ -401,7 +451,17 @@ function runSelfTest() {
     }),
   );
 
-  // 8. 真实仓库基线文件结构自检。
+  // 8. 零测试开销包登记表自检（覆盖全同步、未登记新包、残留旧包与排除包放行）。
+  const regOk = checkPackageRegistry(['internal/auth', 'internal/config', 'internal/webui'], baseline);
+  assert.equal(regOk.ok, true, `已登记与排除包组合应通过：${regOk.errors.join('; ')}`);
+  const regExtra = checkPackageRegistry(['internal/auth', 'internal/config', 'internal/notify'], baseline);
+  assert.equal(regExtra.ok, false, '目录中新增未登记包必须被拦截');
+  assert.ok(regExtra.errors.some((e) => e.includes('internal/notify')));
+  const regMissing = checkPackageRegistry(['internal/config'], baseline);
+  assert.equal(regMissing.ok, false, '基线中残留不存在包必须被拦截');
+  assert.ok(regMissing.errors.some((e) => e.includes('internal/auth')));
+
+  // 9. 真实仓库基线文件结构自检。
   const repoBaseline = parseCoverageBaseline(JSON.parse(fs.readFileSync(DEFAULT_BASELINE_PATH, 'utf8')));
   assert.ok(Object.keys(repoBaseline.packages).length >= 10);
 
@@ -411,25 +471,38 @@ function runSelfTest() {
 /** 解析命令行参数并拒绝未知选项。 */
 function parseArgs(argv) {
   let selfTest = false;
+  let checkRegistry = false;
   for (const arg of argv) {
     if (arg === '--self-test') {
       selfTest = true;
+    } else if (arg === '--check-registry') {
+      checkRegistry = true;
     } else {
-      console.error(`未知参数：${arg}（仅支持 --self-test）`);
+      console.error(`未知参数：${arg}（仅支持 --self-test 或 --check-registry）`);
       process.exit(1);
     }
   }
-  return { selfTest };
+  return { selfTest, checkRegistry };
 }
 
 function main() {
-  const { selfTest } = parseArgs(process.argv.slice(2));
+  const { selfTest, checkRegistry } = parseArgs(process.argv.slice(2));
   if (selfTest) {
     runSelfTest();
     return;
   }
 
   const baseline = parseCoverageBaseline(JSON.parse(fs.readFileSync(DEFAULT_BASELINE_PATH, 'utf8')));
+  if (checkRegistry) {
+    const discovered = discoverInternalGoPackages(path.join(REPO_ROOT, 'backend', 'internal'));
+    const reg = checkPackageRegistry(discovered, baseline);
+    if (!reg.ok) {
+      console.error(`Go 覆盖率基线包登记核对失败：\n  ${reg.errors.join('\n  ')}`);
+      process.exit(1);
+    }
+    console.log(`check-go-coverage --check-registry passed (${Object.keys(baseline.packages).length} packages)`);
+    return;
+  }
   const modulePath = readModulePath(DEFAULT_GO_MOD_PATH);
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'babylog-go-cov-'));
   const coverProfilePath = path.join(tmpDir, 'coverage.out');

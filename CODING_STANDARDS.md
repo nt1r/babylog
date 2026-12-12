@@ -1,6 +1,6 @@
 # CODING_STANDARDS.md
 
-代码审查、前端交互编写与后端模块实现时的判断性规范清单。自动化工具与静态门禁（见 `package.json` 与 `scripts/lint-guardrails.sh`）已覆盖的格式、类型、循环依赖、设计系统禁令与注释格式基线由 `pnpm lint` / `pnpm check` 保障，此处仅记录需要工程判断的准则；新增或调整需要语义审查把关的规范时，同步更新 `.opencodereview/rule.json` 对应路径组。
+代码审查、前端交互编写与后端模块实现时的判断性规范清单。自动化工具与静态门禁（见 `package.json` 与 `scripts/lint-guardrails.sh`）已覆盖的格式、类型、循环依赖、设计系统禁令与注释格式基线由 `pnpm lint` / `pnpm check` 保障，此处仅记录需要工程判断的准则；新增或调整需要语义审查把关的规范时，保持原版 `.agents/skills/open-code-review-delegate/SKILL.md` 原样不动，仅同步更新 `.opencodereview/rule.json` 对应路径组（由 `scripts/check-ocr-rules.mjs` 校验）。
 
 ## 前端规范（React / TypeScript / Tailwind v4）
 
@@ -80,7 +80,7 @@
 
 ## 前后端契约与审查核对
 - 修改或精简请求/响应字段前，同步核对三处事实来源：Go `json` tag、前端 `src/lib/*.ts` 类型定义与 `openspec/specs/*.md`；跨接口复用的 Go 汇总结构体若仅为内部累加保留分项，用 `json:"-"` 隔离，避免向未消费接口暴露冗余字段。
-- 业务枚举中文文案以 `src/lib/records.ts` 与 `src/lib/categories.ts` 为单一事实来源；前端直接引用字典常量，后端导出文案与其保持一致。
+- 业务枚举中文文案以 `src/lib/records.ts`、`src/lib/categories.ts` 与 `src/lib/vaccines.ts` 为单一事实来源；前端直接引用字典常量与状态/剂次格式化助手，后端导出文案与其保持一致。
 - Go 后端以 `*string` 表达三态语义（`nil` 保留原值、`""` 显式清空）时，前端留空输入默认序列化为 `undefined`，仅在明确需要清空旧值时发送空字符串。
 - 确认任何未消费字段或接口前，先运行 `pnpm audit:api` 并结合全仓页面、导航、抽屉、`src/lib/http.ts`（全局错误码分流单一事实来源）与 `openspec/specs/` 核对，确保不破坏既有契约或引发回归。
 - 迁移路由前缀、删改接口或重命名中间件后，用 `rg` 全仓检索旧路径与旧符号名，同步清理 handler 注释、测试描述与 `openspec/specs/` 文案。

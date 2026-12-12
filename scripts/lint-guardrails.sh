@@ -90,11 +90,9 @@ if grep -rnE --exclude-dir=ui "type=['\"]time['\"]" src/; then
   exit 1
 fi
 
-# 4. 禁止硬编码 Tailwind 原始色阶，强制使用语义主题 Token
-if grep -rnE '\b(bg|text|border)-(red|blue|green|yellow|amber|orange|purple|pink|gray|slate|zinc|neutral|stone|emerald|teal|cyan|sky|indigo|violet|rose|lime)-[0-9]' src/; then
-  echo 'Use semantic theme tokens instead of raw Tailwind palette colors' >&2
-  exit 1
-fi
+# 4 & 5. 注释感知的前端设计系统与无障碍门禁（原始色阶、100vh/h-screen、backdrop-blur、transition-all 及字面量 <QuickChip active>）
+node scripts/check-ui-guardrails.mjs --self-test
+node scripts/check-ui-guardrails.mjs
 
 # 4.1 业务文本禁止裸用低对比度语义色 text-warning/success/info（须改用 text-*-soft-foreground；仅 Lucide 图标允许带 strokeWidth 使用）
 node -e '
@@ -125,23 +123,6 @@ if (bad.length > 0) {
   process.exit(1);
 }
 '
-
-# 5. 移动端视口统一使用 svh / dvh，避免 100vh / h-screen 被浏览器地址栏遮挡
-if grep -rnE '\b(min-h-screen|h-screen|100vh)\b' src/; then
-  echo 'Use svh/dvh viewport units instead of h-screen/100vh for mobile compatibility' >&2
-  exit 1
-fi
-
-# 5.1 移动端 60fps 合成器红线：禁用高开销 backdrop-blur 与宽泛 transition-all（详见 docs/design-system.md）
-if grep -rnE '\bbackdrop-blur\b' src/; then
-  echo 'Avoid backdrop-blur in src/ (use semantic overlay-scrim or high-opacity surfaces per docs/design-system.md)' >&2
-  exit 1
-fi
-
-if grep -rnE '\btransition-all\b' src/; then
-  echo 'Avoid transition-all in src/ (narrow to explicit properties such as transition-colors or transition-[transform,opacity])' >&2
-  exit 1
-fi
 
 # 6. 折叠区统一使用 Base UI Collapsible（避免 Safari 原生 <details> 双箭头）
 if grep -rnE '<details\b' src/; then
@@ -224,7 +205,7 @@ elif [ "${CI:-}" = "true" ]; then
 fi
 node scripts/lib/go-lexer.mjs --self-test
 node scripts/check-spec-refs.mjs --self-test
-if [ "${CI:-}" != "true" ] && [ "${CHECK_SPEC_REFS_INCLUDE_CHANGES:-}" = "1" ]; then
+if [ "${GITHUB_ACTIONS:-}" != "true" ] && [ "${CHECK_SPEC_REFS_INCLUDE_CHANGES:-}" = "1" ]; then
   node scripts/check-spec-refs.mjs --include-changes
 else
   node scripts/check-spec-refs.mjs
@@ -252,6 +233,7 @@ node scripts/check-ocr-rules.mjs
 node scripts/check-go-test-guard.mjs --self-test
 node scripts/check-web-test-guard.mjs --self-test
 node scripts/check-go-coverage.mjs --self-test
+node scripts/check-go-coverage.mjs --check-registry
 node scripts/check-pr-test-advisory.mjs --self-test
 node scripts/ci/test-workflow-execution.mjs
 node scripts/ci/test-pr-body-validation.mjs --self-test
@@ -259,6 +241,7 @@ node scripts/ci/test-pr-body-validation.mjs
 
 # 9.6 校验工程门禁与测试守卫脚本遇未知 --flag 均返回非零退出码，防止参数拼写错误静默回退
 for script in \
+  scripts/check-ui-guardrails.mjs \
   scripts/lib/go-lexer.mjs \
   scripts/check-spec-refs.mjs \
   scripts/check-comments.mjs \

@@ -137,7 +137,10 @@ const DashboardKpiSection = memo(function DashboardKpiSection({
     <section aria-label="今日照护概览" className="space-y-2.5">
       <div className="flex items-center justify-between gap-2 px-0.5">
         <span className="text-xs font-semibold text-muted-foreground">今日概览</span>
-        <span className="text-xs text-muted-foreground">点击查看明细</span>
+        <Link to="/daily" className="inline-flex items-center gap-0.5 text-xs font-medium text-primary hover:underline">
+          查看今日日志
+          <ArrowUpRight className="size-3.5" />
+        </Link>
       </div>
 
       {isError ? (

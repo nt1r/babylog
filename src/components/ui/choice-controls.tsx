@@ -126,6 +126,7 @@ interface QuickChipProps {
   readonly tone?: ControlTone;
   readonly variant?: 'soft' | 'outline';
   readonly ariaLabel?: string;
+  readonly ariaExpanded?: boolean;
   readonly onClick: () => void;
   readonly children: ReactNode;
   readonly className?: string;
@@ -141,6 +142,7 @@ export function QuickChip({
   tone = 'primary',
   variant = 'soft',
   ariaLabel,
+  ariaExpanded,
   onClick,
   children,
   className,
@@ -151,6 +153,7 @@ export function QuickChip({
       disabled={disabled}
       aria-label={ariaLabel}
       aria-pressed={active}
+      aria-expanded={ariaExpanded}
       onClick={onClick}
       className={cn(
         'inline-flex h-8 cursor-pointer items-center justify-center rounded-full border px-3 text-xs font-medium tabular-nums transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-50 sm:h-7',

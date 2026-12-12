@@ -34,6 +34,7 @@ export function parseCliArgs(argv) {
   let budgetMs = 2500;
   let disableAnimations = false;
   let failOnOverflow = false;
+  let failOnSticky = false;
   let dumpDom = false;
   let views = [...DEFAULT_VIEWS];
   let hasExplicitViews = false;
@@ -66,9 +67,13 @@ export function parseCliArgs(argv) {
       disableAnimations = true;
     } else if (arg === '--fail-on-overflow') {
       failOnOverflow = true;
+    } else if (arg === '--fail-on-sticky') {
+      failOnSticky = true;
     } else if (arg === '--dump-dom') {
       dumpDom = true;
-    } else if (!arg.startsWith('-') && !entryFile) {
+    } else if (arg.startsWith('-')) {
+      throw new Error(`未知参数：${arg}`);
+    } else if (!entryFile) {
       entryFile = arg;
     }
   }
@@ -78,7 +83,18 @@ export function parseCliArgs(argv) {
     views = ['mobile-light'];
   }
 
-  return { entryFile, outDir, budgetMs, disableAnimations, failOnOverflow, dumpDom, views, selfTest, showHelp };
+  return {
+    entryFile,
+    outDir,
+    budgetMs,
+    disableAnimations,
+    failOnOverflow,
+    failOnSticky,
+    dumpDom,
+    views,
+    selfTest,
+    showHelp,
+  };
 }
 
 /**
@@ -149,9 +165,10 @@ export function buildPreviewHtml(disableAnimations, budgetMs = 2500) {
     "  const viewName = p.get('view') || '';",
     '  const pageErrors = [];',
     '  let latestOverflows = [];',
+    '  let latestStickyDetached = [];',
     '  const sendMetrics = () => {',
     '    if (!viewName || typeof navigator.sendBeacon !== "function") return;',
-    '    navigator.sendBeacon("/__preview_metrics", new Blob([JSON.stringify({ view: viewName, overflows: latestOverflows, errors: pageErrors })], { type: "application/json" }));',
+    '    navigator.sendBeacon("/__preview_metrics", new Blob([JSON.stringify({ view: viewName, overflows: latestOverflows, stickyDetached: latestStickyDetached, errors: pageErrors })], { type: "application/json" }));',
     '  };',
     '  const recordError = (msg) => {',
     '    const text = String(msg || "Unknown error").trim().slice(0, 300);',
@@ -167,7 +184,33 @@ export function buildPreviewHtml(disableAnimations, budgetMs = 2500) {
     '    const reason = ev.reason;',
     '    recordError(reason instanceof Error ? reason.message : String(reason || "Unhandled promise rejection"));',
     '  });',
-    '  const reportOverflow = () => {',
+    '  const probeSticky = () => {',
+    '    const maxScroll = document.documentElement.scrollHeight - window.innerHeight;',
+    '    if (maxScroll < 160) return [];',
+    '    const stickies = [];',
+    '    document.querySelectorAll("body *").forEach((el) => {',
+    '      if (window.getComputedStyle(el).position !== "sticky") return;',
+    '      const rect = el.getBoundingClientRect();',
+    '      if (rect.height > 0 && rect.width > 0) stickies.push(el);',
+    '    });',
+    '    if (stickies.length === 0) return [];',
+    '    const prevY = window.scrollY;',
+    '    const targetY = Math.min(maxScroll, Math.max(240, Math.round(maxScroll * 0.6)));',
+    '    window.scrollTo(0, targetY);',
+    '    const detached = [];',
+    '    for (const el of stickies) {',
+    '      const after = el.getBoundingClientRect();',
+    '      if (after.bottom <= 1) {',
+    '        const tag = el.tagName.toLowerCase();',
+    '        const slot = el.getAttribute("data-slot");',
+    '        const cls = typeof el.className === "string" ? el.className.trim().split(/\\s+/).slice(0, 3).join(".") : "";',
+    '        detached.push({ selector: slot ? tag + "[data-slot=\\"" + slot + "\\"]" : cls ? tag + "." + cls : tag, scrollY: targetY, bottomAfterScroll: Math.round(after.bottom) });',
+    '      }',
+    '    }',
+    '    window.scrollTo(0, prevY);',
+    '    return detached;',
+    '  };',
+    '  const reportLayoutMetrics = () => {',
     '    const selectors = ["#root", "main", "[data-slot=\\"drawer-content\\"]", "[data-slot=\\"dialog-content\\"]", "[data-slot=\\"alert-dialog-content\\"]"];',
     '    const overflows = [];',
     '    for (const sel of selectors) {',
@@ -178,11 +221,12 @@ export function buildPreviewHtml(disableAnimations, budgetMs = 2500) {
     '      });',
     '    }',
     '    latestOverflows = overflows;',
+    '    latestStickyDetached = probeSticky();',
     '    sendMetrics();',
     '  };',
     '  window.addEventListener("load", () => {',
-    '    window.setTimeout(reportOverflow, 300);',
-    `    window.setTimeout(reportOverflow, ${probeDelayMs});`,
+    '    window.setTimeout(reportLayoutMetrics, 300);',
+    `    window.setTimeout(reportLayoutMetrics, ${probeDelayMs});`,
     '  });',
     '})();',
     '</script>',
@@ -234,14 +278,17 @@ function runSelfTest() {
     'mobile-dark,desktop-light',
     '--no-animations',
     '--fail-on-overflow',
+    '--fail-on-sticky',
   ]);
   assert.equal(parsed.entryFile, '/tmp/p.tsx');
   assert.equal(parsed.outDir, '/tmp/shots');
   assert.equal(parsed.budgetMs, 3500);
   assert.equal(parsed.disableAnimations, true);
   assert.equal(parsed.failOnOverflow, true);
+  assert.equal(parsed.failOnSticky, true);
   assert.equal(parsed.dumpDom, false);
   assert.deepEqual(parsed.views, ['mobile-dark', 'desktop-light']);
+  assert.throws(() => parseCliArgs(['--unknown-flag']));
 
   const dumpParsed = parseCliArgs(['/tmp/p.tsx', '--dump-dom', '--budget', '3000']);
   assert.equal(dumpParsed.dumpDom, true);
@@ -270,12 +317,20 @@ function runSelfTest() {
   assert.ok(html.includes('[data-slot="dialog-content"]'));
   assert.ok(html.includes('[data-slot="alert-dialog-content"]'));
   assert.ok(html.includes('/__preview_metrics'));
+  assert.ok(html.includes('stickyDetached'));
+  assert.ok(html.includes('probeSticky'));
   assert.ok(html.includes('unhandledrejection'));
   assert.ok(html.includes('3750'));
 }
 
 async function main() {
-  const opts = parseCliArgs(process.argv.slice(2));
+  let opts;
+  try {
+    opts = parseCliArgs(process.argv.slice(2));
+  } catch (err) {
+    console.error(err instanceof Error ? err.message : String(err));
+    process.exit(1);
+  }
   if (opts.selfTest) {
     runSelfTest();
     console.log('run-ui-preview: self-test passed');
@@ -283,7 +338,7 @@ async function main() {
   }
   if (opts.showHelp || !opts.entryFile) {
     console.log(
-      '用法: pnpm verify:ui <临时 preview.tsx> [--out <截图目录>] [--dump-dom] [--views ...] [--budget 2500] [--no-animations] [--fail-on-overflow]',
+      '用法: pnpm verify:ui <临时 preview.tsx> [--out <截图目录>] [--dump-dom] [--views ...] [--budget 2500] [--no-animations] [--fail-on-overflow] [--fail-on-sticky]',
     );
     process.exit(opts.showHelp ? 0 : 1);
   }
@@ -298,6 +353,8 @@ async function main() {
 
   /** @type {Map<string, Array<{ selector: string, scrollWidth: number, clientWidth: number }>>} */
   const overflowReports = new Map();
+  /** @type {Map<string, Array<{ selector: string, scrollY: number, bottomAfterScroll: number }>>} */
+  const stickyDetachedReports = new Map();
   /** @type {Map<string, string[]>} */
   const runtimeErrors = new Map();
   /** @type {string[]} */
@@ -361,6 +418,9 @@ async function main() {
                 if (typeof payload?.view === 'string') {
                   if (Array.isArray(payload?.overflows)) {
                     overflowReports.set(payload.view, payload.overflows);
+                  }
+                  if (Array.isArray(payload?.stickyDetached)) {
+                    stickyDetachedReports.set(payload.view, payload.stickyDetached);
                   }
                   if (Array.isArray(payload?.errors) && payload.errors.length > 0) {
                     const prev = runtimeErrors.get(payload.view) ?? [];
@@ -448,6 +508,17 @@ async function main() {
         const summary = overflows.map((o) => `${o.selector} (${o.scrollWidth}>${o.clientWidth})`).join(', ');
         console.error(`WARN ${spec.name} horizontal overflow: ${summary}`);
         if (opts.failOnOverflow) {
+          process.exitCode = 1;
+        }
+      }
+
+      const stickyDetached = stickyDetachedReports.get(spec.name) ?? [];
+      if (stickyDetached.length > 0) {
+        const summary = stickyDetached
+          .map((s) => `${s.selector} (scrollY=${s.scrollY}, bottom=${s.bottomAfterScroll})`)
+          .join(', ');
+        console.error(`WARN ${spec.name} sticky detached on scroll: ${summary}`);
+        if (opts.failOnSticky) {
           process.exitCode = 1;
         }
       }

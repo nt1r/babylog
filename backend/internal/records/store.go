@@ -964,6 +964,51 @@ func (s *Store) ReadWindow(ctx context.Context, babyID int64, q WindowQuery) (*W
 	return snap, nil
 }
 
+// ReadActivityTimestamps 读取指定宝宝在 [start, end) 窗口内全部日常与生长记录的轻量时间戳投影（含跨午夜重叠睡眠区间），
+// 供每日日志日历圆点接口快速判定有记录日期，避免读取备注与数值明细列。
+func (s *Store) ReadActivityTimestamps(ctx context.Context, babyID int64, start, end time.Time) (*ActivityTimestamps, error) {
+	out := &ActivityTimestamps{}
+	if babyID <= 0 || !end.After(start) {
+		return out, nil
+	}
+
+	startUTC := timeutil.FormatUTC(start)
+	endUTC := timeutil.FormatUTC(end)
+
+	appendRecordedAt := func(model any) error {
+		var ts []string
+		if err := s.db.WithContext(ctx).
+			Model(model).
+			Where("baby_id = ? AND recorded_at >= ? AND recorded_at < ?", babyID, startUTC, endUTC).
+			Pluck("recorded_at", &ts).Error; err != nil {
+			return err
+		}
+		out.RecordedAt = append(out.RecordedAt, ts...)
+		return nil
+	}
+
+	if err := appendRecordedAt(&FeedingRecord{}); err != nil {
+		return nil, err
+	}
+	if err := appendRecordedAt(&CareRecord{}); err != nil {
+		return nil, err
+	}
+	if err := appendRecordedAt(&HealthRecord{}); err != nil {
+		return nil, err
+	}
+
+	// 沿用 idx_sleep_baby_ended 窗口重叠查询语义，避免诱导扫描全部历史睡眠。
+	if err := s.db.WithContext(ctx).
+		Model(&SleepRecord{}).
+		Select("started_at, ended_at").
+		Where("baby_id = ? AND ended_at > ? AND started_at < ?", babyID, startUTC, endUTC).
+		Find(&out.Sleeps).Error; err != nil {
+		return nil, err
+	}
+
+	return out, nil
+}
+
 func resolveWindowCategories(cats []WindowCategory) (feeding, sleep, care, health, growth bool, err error) {
 	if len(cats) == 0 {
 		return true, true, true, true, true, nil

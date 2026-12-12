@@ -9,7 +9,7 @@
 - **架构设计、模块命名、核对业务术语或既有架构权衡** → 先读 `GLOSSARY.md` 与 `docs/adr/`
 - **调整视觉样式、亮暗主题或分类色 Token** → 先读 `docs/design-system.md`
 - **做免登录 UI 视觉自查（390px 移动 + 桌面亮暗态无头截屏）** → 先读 `docs/temp-verification.md`
-- **提交前可选 AI 语义自检（静态门禁之外的业务语义与语境级注释缺陷）** → 使用 `.agents/skills/open-code-review-delegate/SKILL.md`（规则单一事实来源：`.opencodereview/rule.json`）
+- **提交前可选 AI 语义自检（静态门禁之外的业务语义与语境级注释缺陷）** → 使用 `.agents/skills/open-code-review-delegate/SKILL.md`（规则单一事实来源：`.opencodereview/rule.json`；实现会话较长或改动跨多文件时，优先委托独立只读子代理基于冻结 diff 执行以消除同上下文自审偏误）
 - **分支策略、Conventional Commits、PR 正文口吻与验证记录、发版说明** → 先读 `CONTRIBUTING.md`
 - **查看可用脚本与依赖版本** → 以 `package.json`、`backend/go.mod` 与 `tsconfig.json` 为单一事实来源
 - **查阅明确的外部公开 GitHub 仓库** → 优先通过只读 GitHub API 直取目标文件
@@ -25,14 +25,11 @@
 
 - 后端根目录为 `backend/`；全链路保持 `CGO_ENABLED=0`，开发态与发布态内嵌资源互不污染，开发工具不写入主 `backend/go.mod`。
 - 前端包管理器固定为 `pnpm`；若当前 shell 的 `node -v` 不满足 `package.json` 的 `engines.node` 范围，先经本机版本管理器（如 `nvs`）切换；新增或修改路由后运行 `pnpm build:web` 重新生成 `src/routeTree.gen.ts` 并纳入版本控制（保证直接运行 `pnpm check`），避免手动编辑。
-- **PR 模板与校验规则是机器契约**：修改 `.github/PULL_REQUEST_TEMPLATE.md`（增删段名、checkbox 项或 Changelog 表格列）时，必须在**同一 PR** 同步 `.github/workflows/pr-validation.yml` 中 `validate-pr-body` 的规则集，并确保 `node scripts/ci/test-pr-body-validation.mjs`（已同时接入 `pnpm lint:guardrails` 与 CI `Lint Workflows`）全部通过，避免模板与校验规则漂移导致全仓 PR 被阻断。
-- **原版 Skill 保持原样**：`.agents/skills/open-code-review-delegate/SKILL.md` 为原版同步 Skill，保持原样不魔改；本仓语义审查约束统一维护在 `.opencodereview/rule.json`（由 `scripts/check-ocr-rules.mjs` 校验）。
 - **双语 README 同步**：根目录同时维护 `README.md`（默认中文）与 `README.en.md`（英文）；修改任一 README，或涉及对外功能、部署运维与 Roadmap 变更时，须在同一 PR 同步更新两份文件并核对互链与锚点。
 
 ## 安全与隐私红线
 
 - 禁止将 `data/`、`*.sqlite`、密码文件、`.env` 或任何真实凭据/个人数据写入仓库、测试或日志。
-- 所有 SQL 使用参数化查询，禁止拼接用户输入。
 - 维持既有安全基线：加盐 `scrypt` 派生与常量时间比较（`subtle.ConstantTimeCompare`）、`HttpOnly; SameSite=Strict` Cookie、Same-Origin 校验、`os.OpenRoot` / `embed.FS` 防路径穿越、请求体大小与 `Content-Type` 限制、脱敏 `log/slog` 输出。
 
 ## OpenSpec 与变更工作流

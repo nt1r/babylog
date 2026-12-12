@@ -100,6 +100,11 @@
 | 首页看板 | `dashboard_insights_test.go` / `TestDashboardMultiDimensionTrendsAndPeriodSummary` | 正常主流程 | 30 日多维趋势拆解（喂养/睡眠昼夜/排泄/体温用药）与周期洞察摘要（侧别均衡、辅食接受度、睡眠连续性、便便关注与空窗冷启动） |
 | 首页看板 | `dashboard_insights_test.go` / `TestDashboardGrowthPartialResolutionAndColdStart` | 边界/变体 | 无记录冷启动全零校验、出生体格兜底与体重/身高/头围跨记录独立解析及出牙统计 |
 | 首页看板 | `dashboard_insights_test.go` / `TestDashboardAuthOnboardingAndTimezoneGuards` | 失败/拒绝 | `summary`/`trends` 未认证 401、待改密 403、未知/跨账号 `:babyId` 404 与非法时区 400 |
+| 每日日志 | `daily_log_test.go` / `TestDailyLogSingleDayFullAggregationAndTimezone` | 正常主流程 | 单日全品类照护/生长/疫苗聚合、全天事项与时间轴分层、待接种排除、跨时区归日与默认今天查询 |
+| 每日日志 | `daily_log_test.go` / `TestDailyLogCrossMidnightSleepSplitAndBoundary` | 正常主流程 | 跨夜睡眠双日切分与分段时长标记对齐小计，以及恰好 00:00 结束不污染次日 |
+| 每日日志 | `daily_log_test.go` / `TestDailyLogMultiDayRangeAveragesAndFutureVaccines` | 正常主流程 | 多日区间省略空天、降序排列、活跃日均值口径、未来预约疫苗窗口与空白区间空切片 |
+| 每日日志 | `daily_log_test.go` / `TestDailyLogCalendarMarkersAndNoLazySeeding` | 边界/变体 | 新宝宝日历查询零 NIP 懒初始化落库，整月跨夜双日/已接种/预约/双点升序标记与多宝宝隔离 |
+| 每日日志 | `daily_log_test.go` / `TestDailyLogAuthScopeAndQueryParamGuards` | 失败/拒绝 | 每日日志与日历接口匿名 401、待强制改密 403 `PASSWORD_CHANGE_REQUIRED`、越权 404 与非法参数/超 90 天 400 |
 | 数据导出 | `data_export_test.go` / `TestDataExportMultiSheetXLSXAndSanitization` | 正常主流程 | 自定义/默认/366 天多 Sheet `.xlsx` 导出、空记录与头注入清洗、跨夜睡眠汇总、多宝宝隔离与公式前缀中和 |
 | 数据导出 | `data_export_test.go` / `TestDataExportAuthScopeAndQueryParamGuards` | 失败/拒绝 | 导出接口未认证 401、待强制改密 403、未知/跨用户 `:babyId` 404 与非法时区/日期/跨度/分类参数 400 |
 | 疫苗管理 | `vaccine_management_test.go` / `TestVaccinesSeedClampingAndSevenAlertStates` | 正常主流程 | 幂等初始化 22 剂 NIP、月末 1/31→2/28 钳位、推进时钟演进 7 态提醒及 `next_focus` 优先级与同日合并 |

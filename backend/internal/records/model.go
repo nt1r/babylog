@@ -465,10 +465,23 @@ type MedicineSummary struct {
 	LatestAt   *string
 }
 
-// ClinicalHealthDayStats 汇总某一本地自然日内的最高体温与用药次数，供多日趋势与 Excel 导出共用。
+// ClinicalHealthDayStats 汇总某一本地自然日内的最高体温、测温次数与用药次数，供多日趋势、每日日志与 Excel 导出共用。
 type ClinicalHealthDayStats struct {
 	MaxTempC      *float64
+	TempCount     int
 	MedicineCount int
+}
+
+// SleepInterval 承载日历活跃标记所需的轻量睡眠起止时间戳（UTC RFC3339）。
+type SleepInterval struct {
+	StartedAt string
+	EndedAt   string
+}
+
+// ActivityTimestamps 汇总时间窗口内四张记录表的轻量时间戳投影，专供每日日志日历小圆点计算，避免回读完整明细列。
+type ActivityTimestamps struct {
+	RecordedAt []string
+	Sleeps     []SleepInterval
 }
 
 // GrowthDailySummary 汇总某一本地自然日内的体格测量最新非空值（同日多条部分测量按字段覆盖保留最新）与出牙说明列表。
