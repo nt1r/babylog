@@ -3,8 +3,10 @@ package records
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -42,23 +44,37 @@ var (
 	healthSubtypes  = []string{HealthSubtypeTemperature, HealthSubtypeMedicine, HealthSubtypeGrowth, HealthSubtypeTeeth}
 )
 
-func normalizeFilter(f ListFilter) ListFilter {
-	if f.Loc == nil {
-		f.Loc, _ = timeutil.LoadLocation("")
+// resolvedListFilter 封装已通过校验与默认值补齐的列表查询上下文。
+type resolvedListFilter struct {
+	loc      *time.Location
+	limit    int
+	offset   int
+	subtypes []string
+	startUTC string
+	endUTC   string
+	hasRange bool
+}
+
+func parseListPagination(limitRaw, offsetRaw string) (int, int, error) {
+	limit := defaultListLimit
+	if raw := strings.TrimSpace(limitRaw); raw != "" {
+		parsed, err := strconv.Atoi(raw)
+		if err != nil || parsed <= 0 || parsed > maxListLimit {
+			return 0, 0, &ValidationError{Message: fmt.Sprintf("分页大小应在 1 至 %d 之间", maxListLimit)}
+		}
+		limit = parsed
 	}
-	if f.Limit <= 0 {
-		f.Limit = DefaultListLimit
+
+	offset := 0
+	if raw := strings.TrimSpace(offsetRaw); raw != "" {
+		parsed, err := strconv.Atoi(raw)
+		if err != nil || parsed < 0 {
+			return 0, 0, &ValidationError{Message: "分页偏移量不能为负数"}
+		}
+		offset = parsed
 	}
-	if f.Limit > MaxListLimit {
-		f.Limit = MaxListLimit
-	}
-	if f.Offset < 0 {
-		f.Offset = 0
-	}
-	if f.Range == "" {
-		f.Range = "all"
-	}
-	return f
+
+	return limit, offset, nil
 }
 
 // parseSubtypeFilters 解析列表查询的子类型筛选参数。
@@ -118,7 +134,6 @@ func (s *Store) rangeBoundsUTC(rangeKey string, loc *time.Location) (startUTC, e
 }
 
 type utcRange struct {
-	start    time.Time
 	end      time.Time
 	startUTC string
 	endUTC   string
@@ -151,7 +166,6 @@ func mergedDateRangesUTC(keys map[string]struct{}, loc *time.Location) []utcRang
 			continue
 		}
 		ranges = append(ranges, utcRange{
-			start:    dayStart,
 			end:      dayEnd,
 			startUTC: timeutil.FormatUTC(dayStart),
 			endUTC:   timeutil.FormatUTC(dayEnd),
@@ -199,11 +213,55 @@ func deleteRecord[T any](s *Store, ctx context.Context, babyID, id int64) error 
 	return nil
 }
 
+// resolveWriteOptions 汇总可选写入选项（省略时默认开启 Entry Guard）。
+func resolveWriteOptions(opts []WriteOptions) WriteOptions {
+	var out WriteOptions
+	for _, o := range opts {
+		if o.Force {
+			out.Force = true
+		}
+	}
+	return out
+}
+
+// createRecord 是四类记录共用的泛型创建模板（类型参数 T 为具体记录结构体）：
+// 在单个事务内顺序执行可选 Entry Guard 校验与落库，命中守卫时返回 [*EntryGuardError] 并回滚事务。
+func createRecord[T any](
+	s *Store,
+	ctx context.Context,
+	rec *T,
+	force bool,
+	guard func(tx *gorm.DB) ([]EntryGuardWarning, error),
+) (*T, error) {
+	if txErr := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if !force && guard != nil {
+			warnings, guardErr := guard(tx)
+			if guardErr != nil {
+				return guardErr
+			}
+			if len(warnings) > 0 {
+				return &EntryGuardError{Warnings: warnings}
+			}
+		}
+		return tx.Create(rec).Error
+	}); txErr != nil {
+		return nil, txErr
+	}
+	return rec, nil
+}
+
 // updateRecord 是四类记录共用的泛型更新模板（类型参数 T 为具体记录结构体）：
-// 在单个事务内完成「按 babyID+id 读取 → apply 回调写入新字段 → 显式 Select(cols) 落库」。
+// 在单个事务内完成「按 babyID+id 读取 → 可选 Entry Guard 校验 → apply 回调写入新字段 → 显式 Select(cols) 落库」。
 // GORM 默认的 Updates(&struct) 会跳过 nil 指针字段，因此必须传入全量可编辑列清单 cols，
 // 保证跨子类型切换时（如母乳改配方奶）废弃可空列在 SQLite 中被显式置为 NULL。
-func updateRecord[T any](s *Store, ctx context.Context, babyID, id int64, cols []string, apply func(*T)) (*T, error) {
+func updateRecord[T any](
+	s *Store,
+	ctx context.Context,
+	babyID, id int64,
+	cols []string,
+	guard func(tx *gorm.DB, existing *T) error,
+	apply func(*T),
+) (*T, error) {
 	var rec T
 	txErr := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := tx.Where("id = ? AND baby_id = ?", id, babyID).First(&rec).Error; err != nil {
@@ -211,6 +269,11 @@ func updateRecord[T any](s *Store, ctx context.Context, babyID, id int64, cols [
 				return ErrNotFound
 			}
 			return err
+		}
+		if guard != nil {
+			if err := guard(tx, &rec); err != nil {
+				return err
+			}
 		}
 		apply(&rec)
 		return tx.Model(&rec).Select(cols).Updates(&rec).Error
@@ -221,31 +284,42 @@ func updateRecord[T any](s *Store, ctx context.Context, babyID, id int64, cols [
 	return &rec, nil
 }
 
-// prepareListFilter 统一归一化分页参数、校验子类型筛选并解析时间范围对应的 UTC 边界，
-// 依次返回归一化后的 ListFilter、子类型切片、起止 UTC 边界、是否启用范围筛选及校验错误。
-func (s *Store) prepareListFilter(f ListFilter, allowedSubtypes []string, allowMulti bool, invalidMsg string) (ListFilter, []string, string, string, bool, error) {
-	f = normalizeFilter(f)
+// prepareListFilter 统一校验分页参数、子类型筛选与时间范围对应的 UTC 边界，返回归一化后的查询上下文。
+func (s *Store) prepareListFilter(f ListFilter, allowedSubtypes []string, allowMulti bool, invalidMsg string) (resolvedListFilter, error) {
+	loc := timeutil.OrDefaultLocation(f.Loc)
+	limit, offset, err := parseListPagination(f.LimitRaw, f.OffsetRaw)
+	if err != nil {
+		return resolvedListFilter{}, err
+	}
 	subtypes, err := parseSubtypeFilters(f.Subtype, allowedSubtypes, allowMulti, invalidMsg)
 	if err != nil {
-		return f, nil, "", "", false, err
+		return resolvedListFilter{}, err
 	}
-	startUTC, endUTC, hasRange, err := s.rangeBoundsUTC(f.Range, f.Loc)
+	startUTC, endUTC, hasRange, err := s.rangeBoundsUTC(strings.TrimSpace(f.Range), loc)
 	if err != nil {
-		return f, nil, "", "", false, err
+		return resolvedListFilter{}, err
 	}
-	return f, subtypes, startUTC, endUTC, hasRange, nil
+	return resolvedListFilter{
+		loc:      loc,
+		limit:    limit,
+		offset:   offset,
+		subtypes: subtypes,
+		startUTC: startUTC,
+		endUTC:   endUTC,
+		hasRange: hasRange,
+	}, nil
 }
 
 // queryPage 统一执行筛选计数与分页切片查询，返回当前页记录列表与满足条件的总条数。
-func queryPage[T any](s *Store, ctx context.Context, babyID int64, f ListFilter, subtypes []string, startUTC, endUTC string, hasRange, overlap bool, orderBy string) ([]T, int64, error) {
+func queryPage[T any](s *Store, ctx context.Context, babyID int64, rf resolvedListFilter, overlap bool, orderBy string) ([]T, int64, error) {
 	var model T
 	base := s.db.WithContext(ctx).Model(&model).Where("baby_id = ?", babyID)
-	base = applySubtypeFilter(base, subtypes)
-	if hasRange {
+	base = applySubtypeFilter(base, rf.subtypes)
+	if rf.hasRange {
 		if overlap {
-			base = base.Where("ended_at > ? AND started_at < ?", startUTC, endUTC)
+			base = base.Where("ended_at > ? AND started_at < ?", rf.startUTC, rf.endUTC)
 		} else {
-			base = base.Where("recorded_at >= ? AND recorded_at < ?", startUTC, endUTC)
+			base = base.Where("recorded_at >= ? AND recorded_at < ?", rf.startUTC, rf.endUTC)
 		}
 	}
 
@@ -256,10 +330,10 @@ func queryPage[T any](s *Store, ctx context.Context, babyID int64, f ListFilter,
 
 	// 使用 make([]T, 0) 而非 nil 切片，确保空结果经 JSON 序列化后返回 `[]` 而非 `null`。
 	items := make([]T, 0)
-	if total == 0 || int64(f.Offset) >= total {
+	if total == 0 || int64(rf.offset) >= total {
 		return items, total, nil
 	}
-	if err := base.Order(orderBy).Limit(f.Limit).Offset(f.Offset).Find(&items).Error; err != nil {
+	if err := base.Order(orderBy).Limit(rf.limit).Offset(rf.offset).Find(&items).Error; err != nil {
 		return nil, 0, err
 	}
 	return items, total, nil
@@ -279,13 +353,13 @@ type pointListSpec[T any, S any] struct {
 // 先查当前分页，再按涉及的本地自然日合并区间反查全天记录聚合小计，
 // 保证每日小计不受分页边界截断影响，同时避免稀疏跨月场景全表扫描。
 func listPointRecords[T any, S any](s *Store, ctx context.Context, babyID int64, f ListFilter, spec pointListSpec[T, S]) (*ListResult[T, S], error) {
-	f, subtypes, startUTC, endUTC, hasRange, err := s.prepareListFilter(f, spec.allowedSubtypes, spec.allowMulti, spec.invalidMsg)
+	rf, err := s.prepareListFilter(f, spec.allowedSubtypes, spec.allowMulti, spec.invalidMsg)
 	if err != nil {
 		return nil, err
 	}
 
 	// 1. 拉取当前分页记录。
-	items, total, err := queryPage[T](s, ctx, babyID, f, subtypes, startUTC, endUTC, hasRange, false, "recorded_at DESC, id DESC")
+	items, total, err := queryPage[T](s, ctx, babyID, rf, false, "recorded_at DESC, id DESC")
 	if err != nil {
 		return nil, err
 	}
@@ -294,20 +368,20 @@ func listPointRecords[T any, S any](s *Store, ctx context.Context, babyID int64,
 	dateKeys := make(map[string]struct{})
 	for _, it := range items {
 		if ts, parseErr := timeutil.ParseTimestamp(spec.recordedAt(it)); parseErr == nil {
-			dateKeys[timeutil.LocalDateKey(ts, f.Loc)] = struct{}{}
+			dateKeys[timeutil.LocalDateKey(ts, rf.loc)] = struct{}{}
 		}
 	}
 
 	// 3. 反查这些自然日的全部同条件记录并逐条累加生成完整每日小计。
 	summaries := make(map[string]S, len(dateKeys))
-	if ranges := mergedDateRangesUTC(dateKeys, f.Loc); len(ranges) > 0 {
+	if ranges := mergedDateRangesUTC(dateKeys, rf.loc); len(ranges) > 0 {
 		var model T
 		q := s.db.WithContext(ctx).Model(&model).Where("baby_id = ?", babyID)
 		q = s.applyTimeRanges(q, ranges, false)
 		if spec.summaryOrderBy != "" {
 			q = q.Order(spec.summaryOrderBy)
 		}
-		q = applySubtypeFilter(q, subtypes)
+		q = applySubtypeFilter(q, rf.subtypes)
 		var allForDays []T
 		if err := q.Find(&allForDays).Error; err != nil {
 			return nil, err
@@ -317,7 +391,7 @@ func listPointRecords[T any, S any](s *Store, ctx context.Context, babyID int64,
 			if parseErr != nil {
 				continue
 			}
-			key := timeutil.LocalDateKey(ts, f.Loc)
+			key := timeutil.LocalDateKey(ts, rf.loc)
 			if _, wanted := dateKeys[key]; !wanted {
 				continue
 			}
@@ -331,7 +405,7 @@ func listPointRecords[T any, S any](s *Store, ctx context.Context, babyID int64,
 	return &ListResult[T, S]{
 		Items:          items,
 		Total:          total,
-		HasMore:        int64(f.Offset+len(items)) < total,
+		HasMore:        int64(rf.offset+len(items)) < total,
 		DailySummaries: summaries,
 	}, nil
 }
@@ -362,29 +436,58 @@ func buildFeedingRecord(babyID int64, clean FeedingInput, ts string) FeedingReco
 	}
 }
 
-// CreateFeeding 校验并持久化一条喂养记录，校验不通过返回 [*ValidationError]。
-func (s *Store) CreateFeeding(ctx context.Context, babyID int64, in FeedingInput) (*FeedingRecord, error) {
+// CreateFeeding 校验并持久化一条喂养记录；校验不通过返回 [*ValidationError]，命中 Entry Guard 返回 [*EntryGuardError]。
+func (s *Store) CreateFeeding(ctx context.Context, babyID int64, in FeedingInput, opts ...WriteOptions) (*FeedingRecord, error) {
 	now := s.now()
-	clean, err := ValidateFeeding(in, now)
+	clean, err := validateFeeding(in, now)
 	if err != nil {
 		return nil, err
 	}
+	wo := resolveWriteOptions(opts)
 	rec := buildFeedingRecord(babyID, clean, timeutil.FormatUTC(now))
-	if err := s.db.WithContext(ctx).Create(&rec).Error; err != nil {
-		return nil, err
-	}
-	return &rec, nil
+	return createRecord(s, ctx, &rec, wo.Force, func(tx *gorm.DB) ([]EntryGuardWarning, error) {
+		return checkFeedingGuardTx(tx, feedingGuardCheck{
+			babyID:       babyID,
+			input:        clean,
+			checkDup:     true,
+			checkOutlier: true,
+		})
+	})
 }
 
-// UpdateFeeding 校验并在事务内更新指定喂养记录（跨子类型切换时清空废弃可空列），
-// 校验失败返回 [*ValidationError]，记录不存在或不属于当前宝宝返回 [ErrNotFound]。
-func (s *Store) UpdateFeeding(ctx context.Context, babyID, id int64, in FeedingInput) (*FeedingRecord, error) {
+// UpdateFeeding 校验并在事务内更新指定喂养记录（跨子类型切换时清空废弃可空列，并按脏字段作用域执行 Entry Guard），
+// 校验失败返回 [*ValidationError]，命中 Entry Guard 返回 [*EntryGuardError]，记录不存在或不属于当前宝宝返回 [ErrNotFound]。
+func (s *Store) UpdateFeeding(ctx context.Context, babyID, id int64, in FeedingInput, opts ...WriteOptions) (*FeedingRecord, error) {
 	now := s.now()
-	clean, err := ValidateFeeding(in, now)
+	clean, err := validateFeeding(in, now)
 	if err != nil {
 		return nil, err
 	}
-	return updateRecord(s, ctx, babyID, id, feedingUpdateCols, func(rec *FeedingRecord) {
+	wo := resolveWriteOptions(opts)
+	var guard func(tx *gorm.DB, existing *FeedingRecord) error
+	if !wo.Force {
+		guard = func(tx *gorm.DB, existing *FeedingRecord) error {
+			checkDup, checkOutlier := feedingEditGuardScope(*existing, clean)
+			if !checkDup && !checkOutlier {
+				return nil
+			}
+			warnings, guardErr := checkFeedingGuardTx(tx, feedingGuardCheck{
+				babyID:       babyID,
+				excludeID:    existing.ID,
+				input:        clean,
+				checkDup:     checkDup,
+				checkOutlier: checkOutlier,
+			})
+			if guardErr != nil {
+				return guardErr
+			}
+			if len(warnings) > 0 {
+				return &EntryGuardError{Warnings: warnings}
+			}
+			return nil
+		}
+	}
+	return updateRecord(s, ctx, babyID, id, feedingUpdateCols, guard, func(rec *FeedingRecord) {
 		rec.Subtype = clean.Subtype
 		rec.FeedingMode = clean.FeedingMode
 		rec.BreastSide = clean.BreastSide
@@ -420,13 +523,14 @@ var sleepUpdateCols = []string{
 	"subtype", "started_at", "ended_at", "duration_min", "note", "updated_at",
 }
 
-// CreateSleep 校验并持久化一条睡眠记录（自动计算时长），校验不通过返回 [*ValidationError]。
-func (s *Store) CreateSleep(ctx context.Context, babyID int64, in SleepInput) (*SleepRecord, error) {
+// CreateSleep 校验并持久化一条睡眠记录（自动计算时长），校验不通过返回 [*ValidationError]，命中 Entry Guard 返回 [*EntryGuardError]。
+func (s *Store) CreateSleep(ctx context.Context, babyID int64, in SleepInput, opts ...WriteOptions) (*SleepRecord, error) {
 	now := s.now()
-	clean, durationMin, err := ValidateSleep(in, now)
+	clean, durationMin, err := validateSleep(in, now)
 	if err != nil {
 		return nil, err
 	}
+	wo := resolveWriteOptions(opts)
 	ts := timeutil.FormatUTC(now)
 	rec := SleepRecord{
 		BabyID:      babyID,
@@ -438,21 +542,38 @@ func (s *Store) CreateSleep(ctx context.Context, babyID int64, in SleepInput) (*
 		CreatedAt:   ts,
 		UpdatedAt:   ts,
 	}
-	if err := s.db.WithContext(ctx).Create(&rec).Error; err != nil {
-		return nil, err
-	}
-	return &rec, nil
+	return createRecord(s, ctx, &rec, wo.Force, func(tx *gorm.DB) ([]EntryGuardWarning, error) {
+		return checkSleepGuardTx(tx, babyID, 0, clean, durationMin, true, true)
+	})
 }
 
-// UpdateSleep 校验并在事务内更新指定睡眠记录与时长，
-// 校验失败返回 [*ValidationError]，未命中时返回 [ErrNotFound]。
-func (s *Store) UpdateSleep(ctx context.Context, babyID, id int64, in SleepInput) (*SleepRecord, error) {
+// UpdateSleep 校验并在事务内更新指定睡眠记录与时长（按脏字段作用域执行 Entry Guard），
+// 校验失败返回 [*ValidationError]，命中 Entry Guard 返回 [*EntryGuardError]，未命中时返回 [ErrNotFound]。
+func (s *Store) UpdateSleep(ctx context.Context, babyID, id int64, in SleepInput, opts ...WriteOptions) (*SleepRecord, error) {
 	now := s.now()
-	clean, durationMin, err := ValidateSleep(in, now)
+	clean, durationMin, err := validateSleep(in, now)
 	if err != nil {
 		return nil, err
 	}
-	return updateRecord(s, ctx, babyID, id, sleepUpdateCols, func(rec *SleepRecord) {
+	wo := resolveWriteOptions(opts)
+	var guard func(tx *gorm.DB, existing *SleepRecord) error
+	if !wo.Force {
+		guard = func(tx *gorm.DB, existing *SleepRecord) error {
+			checkOverlap, checkOutlier := sleepEditGuardScope(*existing, clean, durationMin)
+			if !checkOverlap && !checkOutlier {
+				return nil
+			}
+			warnings, guardErr := checkSleepGuardTx(tx, babyID, existing.ID, clean, durationMin, checkOverlap, checkOutlier)
+			if guardErr != nil {
+				return guardErr
+			}
+			if len(warnings) > 0 {
+				return &EntryGuardError{Warnings: warnings}
+			}
+			return nil
+		}
+	}
+	return updateRecord(s, ctx, babyID, id, sleepUpdateCols, guard, func(rec *SleepRecord) {
 		rec.Subtype = clean.Subtype
 		rec.StartedAt = clean.StartedAt
 		rec.EndedAt = clean.EndedAt
@@ -470,12 +591,12 @@ func (s *Store) DeleteSleep(ctx context.Context, babyID, id int64) error {
 // ListSleep 返回与目标本地日期范围有交集的睡眠记录，并按自然日边界切分每日小计。
 // 跨夜睡眠会将覆盖到的所有本地自然日均纳入小计键，保证入睡日分组与醒来日统计均准确无漏。
 func (s *Store) ListSleep(ctx context.Context, babyID int64, f ListFilter) (*ListResult[SleepRecord, SleepDailySummary], error) {
-	f, subtypes, startUTC, endUTC, hasRange, err := s.prepareListFilter(f, sleepSubtypes, false, "睡眠子类型筛选参数无效")
+	rf, err := s.prepareListFilter(f, sleepSubtypes, false, "睡眠子类型筛选参数无效")
 	if err != nil {
 		return nil, err
 	}
 
-	items, total, err := queryPage[SleepRecord](s, ctx, babyID, f, subtypes, startUTC, endUTC, hasRange, true, "started_at DESC, id DESC")
+	items, total, err := queryPage[SleepRecord](s, ctx, babyID, rf, true, "started_at DESC, id DESC")
 	if err != nil {
 		return nil, err
 	}
@@ -488,25 +609,25 @@ func (s *Store) ListSleep(ctx context.Context, babyID int64, f ListFilter) (*Lis
 		}
 		// 始终保留入睡日键：即便跨夜睡眠在零点前不足 30 秒（四舍五入为 0 分钟），
 		// 前端仍按 started_at 归组查询入睡日小计，不可遗漏该日其余睡眠记录的统计。
-		dateKeys[timeutil.LocalDateKey(st, f.Loc)] = struct{}{}
+		dateKeys[timeutil.LocalDateKey(st, rf.loc)] = struct{}{}
 		if et, err2 := timeutil.ParseTimestamp(it.EndedAt); err2 == nil {
-			for key := range timeutil.SplitIntervalMinutesByLocalDay(st, et, f.Loc) {
+			for key := range timeutil.SplitIntervalMinutesByLocalDay(st, et, rf.loc) {
 				dateKeys[key] = struct{}{}
 			}
 		}
 	}
 
 	var summaries map[string]SleepDailySummary
-	if ranges := mergedDateRangesUTC(dateKeys, f.Loc); len(ranges) > 0 {
+	if ranges := mergedDateRangesUTC(dateKeys, rf.loc); len(ranges) > 0 {
 		q := s.db.WithContext(ctx).Model(&SleepRecord{}).Where("baby_id = ?", babyID)
 		q = s.applyTimeRanges(q, ranges, true)
-		q = applySubtypeFilter(q, subtypes)
+		q = applySubtypeFilter(q, rf.subtypes)
 		var allForDays []SleepRecord
 		if err := q.Find(&allForDays).Error; err != nil {
 			return nil, err
 		}
 		// 跨夜睡眠按自然日边界切分分钟数，与首页看板共享单一汇总口径。
-		summaries = accumulateSleepByLocalDay(allForDays, f.Loc, dateKeys)
+		summaries = accumulateSleepByLocalDay(allForDays, rf.loc, dateKeys)
 	} else {
 		// 空结果仍返回非 nil 空 map，保证 JSON 序列化为 `{}` 而非 `null`。
 		summaries = make(map[string]SleepDailySummary)
@@ -515,7 +636,7 @@ func (s *Store) ListSleep(ctx context.Context, babyID int64, f ListFilter) (*Lis
 	return &ListResult[SleepRecord, SleepDailySummary]{
 		Items:          items,
 		Total:          total,
-		HasMore:        int64(f.Offset+len(items)) < total,
+		HasMore:        int64(rf.offset+len(items)) < total,
 		DailySummaries: summaries,
 	}, nil
 }
@@ -543,37 +664,47 @@ func buildCareRecord(babyID int64, clean CareInput, ts string) CareRecord {
 	}
 }
 
-// CreateCare 校验并持久化一条日常护理记录，校验不通过返回 [*ValidationError]。
-func (s *Store) CreateCare(ctx context.Context, babyID int64, in CareInput) (*CareRecord, error) {
+// CreateCare 校验并持久化一条日常护理记录，校验不通过返回 [*ValidationError]，命中 Entry Guard 返回 [*EntryGuardError]。
+func (s *Store) CreateCare(ctx context.Context, babyID int64, in CareInput, opts ...WriteOptions) (*CareRecord, error) {
 	now := s.now()
-	clean, err := ValidateCare(in, now)
+	clean, err := validateCare(in, now)
 	if err != nil {
 		return nil, err
 	}
+	wo := resolveWriteOptions(opts)
 	rec := buildCareRecord(babyID, clean, timeutil.FormatUTC(now))
-	if err := s.db.WithContext(ctx).Create(&rec).Error; err != nil {
-		return nil, err
-	}
-	return &rec, nil
+	return createRecord(s, ctx, &rec, wo.Force, func(tx *gorm.DB) ([]EntryGuardWarning, error) {
+		return checkCareGuardTx(tx, babyID, 0, clean, true, nil, nil)
+	})
 }
 
 // BatchCreate 校验并在单个 SQLite 事务内原子持久化多条喂养与护理记录；
-// 任一条记录校验失败或写入异常均完整回滚，确保不残留半截脏数据。
-func (s *Store) BatchCreate(ctx context.Context, babyID int64, in BatchCreateInput) (*BatchCreateResult, error) {
+// 未开启 Force 时在事务内统一执行库内与批内 Entry Guard 检查，任一条校验失败、命中守卫或写入异常均完整回滚。
+func (s *Store) BatchCreate(ctx context.Context, babyID int64, in BatchCreateInput, opts ...WriteOptions) (*BatchCreateResult, error) {
 	if babyID <= 0 {
 		return nil, &ValidationError{Message: "无效的宝宝编号"}
 	}
 	now := s.now()
-	clean, err := ValidateBatchCreate(in, now)
+	clean, err := validateBatchCreate(in, now)
 	if err != nil {
 		return nil, err
 	}
+	wo := resolveWriteOptions(opts)
 
 	ts := timeutil.FormatUTC(now)
 	feedings := make([]FeedingRecord, 0, len(clean.Feedings))
 	cares := make([]CareRecord, 0, len(clean.Cares))
 
 	if txErr := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if !wo.Force {
+			warnings, guardErr := checkBatchGuardTx(tx, babyID, clean)
+			if guardErr != nil {
+				return guardErr
+			}
+			if len(warnings) > 0 {
+				return &EntryGuardError{Warnings: warnings}
+			}
+		}
 		for _, item := range clean.Feedings {
 			rec := buildFeedingRecord(babyID, item, ts)
 			if err := tx.Create(&rec).Error; err != nil {
@@ -599,15 +730,32 @@ func (s *Store) BatchCreate(ctx context.Context, babyID int64, in BatchCreateInp
 	}, nil
 }
 
-// UpdateCare 校验并在事务内更新指定护理记录（跨子类型切换时清空废弃可空列），
-// 校验失败返回 [*ValidationError]，未命中时返回 [ErrNotFound]。
-func (s *Store) UpdateCare(ctx context.Context, babyID, id int64, in CareInput) (*CareRecord, error) {
+// UpdateCare 校验并在事务内更新指定护理记录（跨子类型切换时清空废弃可空列，并按脏字段作用域执行 Entry Guard），
+// 校验失败返回 [*ValidationError]，命中 Entry Guard 返回 [*EntryGuardError]，未命中时返回 [ErrNotFound]。
+func (s *Store) UpdateCare(ctx context.Context, babyID, id int64, in CareInput, opts ...WriteOptions) (*CareRecord, error) {
 	now := s.now()
-	clean, err := ValidateCare(in, now)
+	clean, err := validateCare(in, now)
 	if err != nil {
 		return nil, err
 	}
-	return updateRecord(s, ctx, babyID, id, careUpdateCols, func(rec *CareRecord) {
+	wo := resolveWriteOptions(opts)
+	var guard func(tx *gorm.DB, existing *CareRecord) error
+	if !wo.Force {
+		guard = func(tx *gorm.DB, existing *CareRecord) error {
+			if !careEditGuardScope(*existing, clean) {
+				return nil
+			}
+			warnings, guardErr := checkCareGuardTx(tx, babyID, existing.ID, clean, true, nil, nil)
+			if guardErr != nil {
+				return guardErr
+			}
+			if len(warnings) > 0 {
+				return &EntryGuardError{Warnings: warnings}
+			}
+			return nil
+		}
+	}
+	return updateRecord(s, ctx, babyID, id, careUpdateCols, guard, func(rec *CareRecord) {
 		rec.Subtype = clean.Subtype
 		rec.DiaperKind = clean.DiaperKind
 		rec.StoolConsistency = clean.StoolConsistency
@@ -642,13 +790,14 @@ var healthUpdateCols = []string{
 	"recorded_at", "note", "updated_at",
 }
 
-// CreateHealth 校验并持久化一条健康或生长记录，校验不通过返回 [*ValidationError]。
-func (s *Store) CreateHealth(ctx context.Context, babyID int64, in HealthInput) (*HealthRecord, error) {
+// CreateHealth 校验并持久化一条健康或生长记录；仅对体温与用药执行 Entry Guard，生长与长牙直接跳过。
+func (s *Store) CreateHealth(ctx context.Context, babyID int64, in HealthInput, opts ...WriteOptions) (*HealthRecord, error) {
 	now := s.now()
-	clean, err := ValidateHealth(in, now)
+	clean, err := validateHealth(in, now)
 	if err != nil {
 		return nil, err
 	}
+	wo := resolveWriteOptions(opts)
 	ts := timeutil.FormatUTC(now)
 	rec := HealthRecord{
 		BabyID:         babyID,
@@ -665,21 +814,38 @@ func (s *Store) CreateHealth(ctx context.Context, babyID int64, in HealthInput) 
 		CreatedAt:      ts,
 		UpdatedAt:      ts,
 	}
-	if err := s.db.WithContext(ctx).Create(&rec).Error; err != nil {
-		return nil, err
-	}
-	return &rec, nil
+	return createRecord(s, ctx, &rec, wo.Force, func(tx *gorm.DB) ([]EntryGuardWarning, error) {
+		return checkHealthGuardTx(tx, babyID, 0, clean, true, true)
+	})
 }
 
-// UpdateHealth 校验并在事务内更新指定健康或生长记录（跨子类型切换时清空废弃可空列），
-// 校验失败返回 [*ValidationError]，未命中时返回 [ErrNotFound]。
-func (s *Store) UpdateHealth(ctx context.Context, babyID, id int64, in HealthInput) (*HealthRecord, error) {
+// UpdateHealth 校验并在事务内更新指定健康或生长记录（跨子类型切换时清空废弃可空列，仅对体温与用药按脏字段执行 Entry Guard），
+// 校验失败返回 [*ValidationError]，命中 Entry Guard 返回 [*EntryGuardError]，未命中时返回 [ErrNotFound]。
+func (s *Store) UpdateHealth(ctx context.Context, babyID, id int64, in HealthInput, opts ...WriteOptions) (*HealthRecord, error) {
 	now := s.now()
-	clean, err := ValidateHealth(in, now)
+	clean, err := validateHealth(in, now)
 	if err != nil {
 		return nil, err
 	}
-	return updateRecord(s, ctx, babyID, id, healthUpdateCols, func(rec *HealthRecord) {
+	wo := resolveWriteOptions(opts)
+	var guard func(tx *gorm.DB, existing *HealthRecord) error
+	if !wo.Force {
+		guard = func(tx *gorm.DB, existing *HealthRecord) error {
+			checkDup, checkOutlier := healthEditGuardScope(*existing, clean)
+			if !checkDup && !checkOutlier {
+				return nil
+			}
+			warnings, guardErr := checkHealthGuardTx(tx, babyID, existing.ID, clean, checkDup, checkOutlier)
+			if guardErr != nil {
+				return guardErr
+			}
+			if len(warnings) > 0 {
+				return &EntryGuardError{Warnings: warnings}
+			}
+			return nil
+		}
+	}
+	return updateRecord(s, ctx, babyID, id, healthUpdateCols, guard, func(rec *HealthRecord) {
 		rec.Subtype = clean.Subtype
 		rec.TemperatureC = clean.TemperatureC
 		rec.MedicineName = clean.MedicineName
@@ -738,12 +904,20 @@ func (s *Store) ReadWindow(ctx context.Context, babyID int64, q WindowQuery) (*W
 		}
 	}
 	if wantSleep {
+		// 刻意省略 SQL ORDER BY started_at：在同时含 ended_at > ? 与 started_at < ? 谓词时，
+		// 显式按 started_at 排序会诱导 SQLite 选用 idx_sleep_baby_started 扫描出生以来的全部历史睡眠；
+		// 改走 idx_sleep_baby_ended 精确命中窗口内少量记录后在 Go 侧按 (started_at ASC, id ASC) 排序。
 		if err := s.db.WithContext(ctx).
 			Where("baby_id = ? AND ended_at > ? AND started_at < ?", babyID, startUTC, endUTC).
-			Order("started_at ASC, id ASC").
 			Find(&snap.Sleeps).Error; err != nil {
 			return nil, err
 		}
+		sort.Slice(snap.Sleeps, func(i, j int) bool {
+			if snap.Sleeps[i].StartedAt != snap.Sleeps[j].StartedAt {
+				return snap.Sleeps[i].StartedAt < snap.Sleeps[j].StartedAt
+			}
+			return snap.Sleeps[i].ID < snap.Sleeps[j].ID
+		})
 	}
 	if wantCare {
 		if err := s.db.WithContext(ctx).
@@ -790,6 +964,51 @@ func (s *Store) ReadWindow(ctx context.Context, babyID int64, q WindowQuery) (*W
 	return snap, nil
 }
 
+// ReadActivityTimestamps 读取指定宝宝在 [start, end) 窗口内全部日常与生长记录的轻量时间戳投影（含跨午夜重叠睡眠区间），
+// 供每日日志日历圆点接口快速判定有记录日期，避免读取备注与数值明细列。
+func (s *Store) ReadActivityTimestamps(ctx context.Context, babyID int64, start, end time.Time) (*ActivityTimestamps, error) {
+	out := &ActivityTimestamps{}
+	if babyID <= 0 || !end.After(start) {
+		return out, nil
+	}
+
+	startUTC := timeutil.FormatUTC(start)
+	endUTC := timeutil.FormatUTC(end)
+
+	appendRecordedAt := func(model any) error {
+		var ts []string
+		if err := s.db.WithContext(ctx).
+			Model(model).
+			Where("baby_id = ? AND recorded_at >= ? AND recorded_at < ?", babyID, startUTC, endUTC).
+			Pluck("recorded_at", &ts).Error; err != nil {
+			return err
+		}
+		out.RecordedAt = append(out.RecordedAt, ts...)
+		return nil
+	}
+
+	if err := appendRecordedAt(&FeedingRecord{}); err != nil {
+		return nil, err
+	}
+	if err := appendRecordedAt(&CareRecord{}); err != nil {
+		return nil, err
+	}
+	if err := appendRecordedAt(&HealthRecord{}); err != nil {
+		return nil, err
+	}
+
+	// 沿用 idx_sleep_baby_ended 窗口重叠查询语义，避免诱导扫描全部历史睡眠。
+	if err := s.db.WithContext(ctx).
+		Model(&SleepRecord{}).
+		Select("started_at, ended_at").
+		Where("baby_id = ? AND ended_at > ? AND started_at < ?", babyID, startUTC, endUTC).
+		Find(&out.Sleeps).Error; err != nil {
+		return nil, err
+	}
+
+	return out, nil
+}
+
 func resolveWindowCategories(cats []WindowCategory) (feeding, sleep, care, health, growth bool, err error) {
 	if len(cats) == 0 {
 		return true, true, true, true, true, nil
@@ -813,40 +1032,50 @@ func resolveWindowCategories(cats []WindowCategory) (feeding, sleep, care, healt
 	return feeding, sleep, care, health, growth, nil
 }
 
-type growthMetricKind uint8
-
-const (
-	// 使用 Go 的 iota + 1 从 1 起递增，跳过零值 0 以防未初始化枚举变量误命中有效维度分支。
-	growthMetricWeight growthMetricKind = iota + 1
-	growthMetricHeight
-	growthMetricHead
-)
-
-// latestGrowthMetric 按指定体格维度枚举读取最近一条对应列非空的生长测量记录（全静态 SQL 条件，无字符串拼接）。
-func (s *Store) latestGrowthMetric(ctx context.Context, babyID int64, metric growthMetricKind) (*HealthRecord, error) {
-	var cond string
-	switch metric {
-	case growthMetricWeight:
-		cond = "baby_id = ? AND subtype = ? AND weight_kg IS NOT NULL"
-	case growthMetricHeight:
-		cond = "baby_id = ? AND subtype = ? AND height_cm IS NOT NULL"
-	case growthMetricHead:
-		cond = "baby_id = ? AND subtype = ? AND head_cm IS NOT NULL"
-	default:
-		return nil, nil
-	}
-	var rec HealthRecord
-	if err := s.db.WithContext(ctx).
-		Where(cond, babyID, HealthSubtypeGrowth).
+// readLatestGrowthMetrics 经单次倒序游标扫描生长测量记录，按体重/身高/头围各自取最近一条非空值，
+// 三项全部命中即提前终止扫描以减少读行开销。
+func (s *Store) readLatestGrowthMetrics(ctx context.Context, babyID int64, dst *GrowthHighlights) error {
+	rows, err := s.db.WithContext(ctx).
+		Model(&HealthRecord{}).
+		Select("recorded_at, weight_kg, height_cm, head_cm").
+		Where("baby_id = ? AND subtype = ?", babyID, HealthSubtypeGrowth).
 		Order("recorded_at DESC, id DESC").
-		Limit(1).
-		Find(&rec).Error; err != nil {
-		return nil, err
+		Rows()
+	if err != nil {
+		return err
 	}
-	if rec.ID == 0 {
-		return nil, nil
+	defer func() { _ = rows.Close() }()
+
+	for rows.Next() {
+		var (
+			recordedAt string
+			weightKg   *float64
+			heightCm   *float64
+			headCm     *float64
+		)
+		if scanErr := rows.Scan(&recordedAt, &weightKg, &heightCm, &headCm); scanErr != nil {
+			return scanErr
+		}
+		if dst.LatestWeightKg == nil && weightKg != nil {
+			v, ts := *weightKg, recordedAt
+			dst.LatestWeightKg = &v
+			dst.WeightRecordedAt = &ts
+		}
+		if dst.LatestHeightCm == nil && heightCm != nil {
+			v, ts := *heightCm, recordedAt
+			dst.LatestHeightCm = &v
+			dst.HeightRecordedAt = &ts
+		}
+		if dst.LatestHeadCm == nil && headCm != nil {
+			v, ts := *headCm, recordedAt
+			dst.LatestHeadCm = &v
+			dst.HeadRecordedAt = &ts
+		}
+		if dst.LatestWeightKg != nil && dst.LatestHeightCm != nil && dst.LatestHeadCm != nil {
+			break
+		}
 	}
-	return &rec, nil
+	return rows.Err()
 }
 
 // ReadLatestHighlights 读取指定宝宝跨时间窗口的最近照护标记（上次喂养、上次换尿布、最近体温）
@@ -858,6 +1087,7 @@ func (s *Store) ReadLatestHighlights(ctx context.Context, babyID int64) (*Latest
 
 	var latestFeeding FeedingRecord
 	if err := s.db.WithContext(ctx).
+		Select("id, recorded_at").
 		Where("baby_id = ?", babyID).
 		Order("recorded_at DESC, id DESC").
 		Limit(1).
@@ -871,6 +1101,7 @@ func (s *Store) ReadLatestHighlights(ctx context.Context, babyID int64) (*Latest
 
 	var latestTemp HealthRecord
 	if err := s.db.WithContext(ctx).
+		Select("id, recorded_at, temperature_c").
 		Where("baby_id = ? AND subtype = ?", babyID, HealthSubtypeTemperature).
 		Order("recorded_at DESC, id DESC").
 		Limit(1).
@@ -886,6 +1117,7 @@ func (s *Store) ReadLatestHighlights(ctx context.Context, babyID int64) (*Latest
 
 	var latestDiaper CareRecord
 	if err := s.db.WithContext(ctx).
+		Select("id, recorded_at").
 		Where("baby_id = ? AND subtype = ?", babyID, CareSubtypeDiaper).
 		Order("recorded_at DESC, id DESC").
 		Limit(1).
@@ -897,58 +1129,33 @@ func (s *Store) ReadLatestHighlights(ctx context.Context, babyID int64) (*Latest
 		hl.LastDiaperAt = &ts
 	}
 
-	// 体重/身高/头围各自独立取最近一次非空记录，避免单次部分测量将其他维度覆盖为空。
-	if rec, err := s.latestGrowthMetric(ctx, babyID, growthMetricWeight); err != nil {
+	// 体重/身高/头围通过单次倒序游标各自独立取最近一次非空记录，避免单次部分测量将其他维度覆盖为空。
+	if err := s.readLatestGrowthMetrics(ctx, babyID, &hl.Growth); err != nil {
 		return nil, err
-	} else if rec != nil && rec.WeightKg != nil {
-		v, ts := *rec.WeightKg, rec.RecordedAt
-		hl.Growth.LatestWeightKg = &v
-		hl.Growth.WeightRecordedAt = &ts
 	}
 
-	if rec, err := s.latestGrowthMetric(ctx, babyID, growthMetricHeight); err != nil {
-		return nil, err
-	} else if rec != nil && rec.HeightCm != nil {
-		v, ts := *rec.HeightCm, rec.RecordedAt
-		hl.Growth.LatestHeightCm = &v
-		hl.Growth.HeightRecordedAt = &ts
+	// 使用窗口函数 COUNT(*) OVER () 在单次查询中同步取得累计出牙条数与最近一次出牙记录。
+	var teethRow struct {
+		RecordedAt string  `gorm:"column:recorded_at"`
+		ToothNote  *string `gorm:"column:tooth_note"`
+		TotalCount int64   `gorm:"column:total_count"`
 	}
-
-	if rec, err := s.latestGrowthMetric(ctx, babyID, growthMetricHead); err != nil {
-		return nil, err
-	} else if rec != nil && rec.HeadCm != nil {
-		v, ts := *rec.HeadCm, rec.RecordedAt
-		hl.Growth.LatestHeadCm = &v
-		hl.Growth.HeadRecordedAt = &ts
-	}
-
-	// 累计出牙数按 subtype = 'teeth' 的记录条数统计（不解析备注文本），
-	// 且仅在存在出牙记录时再查最近一条，避免无记录时的多余查询。
-	var teethCount int64
 	if err := s.db.WithContext(ctx).
 		Model(&HealthRecord{}).
+		Select("recorded_at, tooth_note, COUNT(*) OVER () AS total_count").
 		Where("baby_id = ? AND subtype = ?", babyID, HealthSubtypeTeeth).
-		Count(&teethCount).Error; err != nil {
+		Order("recorded_at DESC, id DESC").
+		Limit(1).
+		Find(&teethRow).Error; err != nil {
 		return nil, err
 	}
-	hl.Growth.TeethCount = int(teethCount)
-
-	if teethCount > 0 {
-		var latestTooth HealthRecord
-		if err := s.db.WithContext(ctx).
-			Where("baby_id = ? AND subtype = ?", babyID, HealthSubtypeTeeth).
-			Order("recorded_at DESC, id DESC").
-			Limit(1).
-			Find(&latestTooth).Error; err != nil {
-			return nil, err
-		}
-		if latestTooth.ID > 0 {
-			ts := latestTooth.RecordedAt
-			hl.Growth.LatestToothAt = &ts
-			if latestTooth.ToothNote != nil {
-				note := *latestTooth.ToothNote
-				hl.Growth.LatestToothNote = &note
-			}
+	if teethRow.TotalCount > 0 {
+		hl.Growth.TeethCount = int(teethRow.TotalCount)
+		ts := teethRow.RecordedAt
+		hl.Growth.LatestToothAt = &ts
+		if teethRow.ToothNote != nil {
+			note := *teethRow.ToothNote
+			hl.Growth.LatestToothNote = &note
 		}
 	}
 

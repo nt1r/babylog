@@ -64,8 +64,8 @@ func newValidationError(msg string) error {
 	return &ValidationError{Message: msg}
 }
 
-// NormalizeUsername 返回用于判重与不区分大小写登录查询的归一化用户名。
-func NormalizeUsername(username string) string {
+// normalizeUsername 返回用于判重与不区分大小写登录查询的归一化用户名。
+func normalizeUsername(username string) string {
 	return strings.ToLower(username)
 }
 
@@ -88,9 +88,9 @@ func ValidatePassword(password string) error {
 	return nil
 }
 
-// IsSessionToken 判断给定字符串是否为合法的 43 位无填充 base64url 会话令牌。
+// isSessionToken 判断给定字符串是否为合法的 43 位无填充 base64url 会话令牌。
 // 在查库前先做快速格式拦截，过滤畸形或恶意构造的 Cookie 值。
-func IsSessionToken(token string) bool {
+func isSessionToken(token string) bool {
 	if len(token) != tokenTextLen {
 		return false
 	}

@@ -1,3 +1,4 @@
+import { addCalendarMonthsClamped } from '@/lib/time';
 import {
   type AddVaccineTemplateInput,
   type BatchVaccineInput,
@@ -64,7 +65,7 @@ export interface BatchDoseDraft {
 }
 
 /** 产院出生两针批量确认的单剂选择项。 */
-export interface BirthConfirmItem {
+interface BirthConfirmItem {
   readonly dose: VaccineDose;
   readonly vaccinatedAt: string;
 }
@@ -105,6 +106,14 @@ function parseAgeMonthsInput(
     return { value: null, error: `${prefix}适龄月龄应在 0 至 ${MAX_AGE_MONTHS} 个月之间` };
   }
   return { value: n, error: null };
+}
+
+/** 根据宝宝出生日期与适龄月龄文本计算默认推算接种日（月末钳位，非法月龄返回 undefined）。 */
+export function resolveAgeMonthsDueDate(birthDate: string | undefined, ageMonthsText: string): string | undefined {
+  if (!birthDate) return undefined;
+  const parsed = parseAgeMonthsInput(ageMonthsText);
+  if (parsed.value === null) return undefined;
+  return addCalendarMonthsClamped(birthDate, parsed.value);
 }
 
 function validateVaccinatedAtBounds(
@@ -511,6 +520,11 @@ export function validateAndBuildBatchUpdate(
   return { ok: true, input, toastTitle };
 }
 
+export interface BirthDoseSelectionEntry {
+  readonly checked: boolean;
+  readonly date: string;
+}
+
 /** 根据出生日期推导产院疫苗默认接种日（卡介苗常规为出生次日，若今天即出生当天则钳位至出生当天）。 */
 export function getDefaultBirthDoseDate(dose: VaccineDose, birthDate: string, today: string): string {
   if (dose.template_code !== 'bcg') {
@@ -521,6 +535,44 @@ export function getDefaultBirthDoseDate(dose: VaccineDose, birthDate: string, to
   const next = new Date(Date.UTC(y, m - 1, d + 1));
   const nextKey = `${next.getUTCFullYear()}-${String(next.getUTCMonth() + 1).padStart(2, '0')}-${String(next.getUTCDate()).padStart(2, '0')}`;
   return nextKey <= today ? nextKey : birthDate;
+}
+
+/**
+ * 纯函数对账产院出生疫苗的勾选态与确认日期：
+ * - 新增待确认剂次默认勾选并填入默认日期；
+ * - 已有剂次保留用户勾选态；仅在宝宝出生日期被修改时刷新默认日期，避免后台刷新覆盖手调日期。
+ */
+export function reconcileBirthSelection(
+  prev: Readonly<Record<number, BirthDoseSelectionEntry>>,
+  pendingBirthDoses: readonly VaccineDose[],
+  birthDate: string,
+  today: string,
+  birthDateChanged: boolean,
+): Record<number, BirthDoseSelectionEntry> {
+  const next: Record<number, BirthDoseSelectionEntry> = {};
+  for (const dose of pendingBirthDoses) {
+    const defaultDate = getDefaultBirthDoseDate(dose, birthDate, today);
+    const existing = prev[dose.id];
+    next[dose.id] = existing
+      ? { checked: existing.checked, date: birthDateChanged ? defaultDate : existing.date }
+      : { checked: true, date: defaultDate };
+  }
+  return next;
+}
+
+/** 从当前对账状态提取已勾选的产院疫苗确认项列表。 */
+export function selectBirthConfirmItems(
+  pendingBirthDoses: readonly VaccineDose[],
+  selection: Readonly<Record<number, BirthDoseSelectionEntry>>,
+  birthDate: string,
+  today: string,
+): BirthConfirmItem[] {
+  return pendingBirthDoses
+    .filter((d) => selection[d.id]?.checked ?? true)
+    .map((dose) => ({
+      dose,
+      vaccinatedAt: selection[dose.id]?.date || getDefaultBirthDoseDate(dose, birthDate, today),
+    }));
 }
 
 /**

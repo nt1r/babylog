@@ -6,6 +6,7 @@ import (
 	"errors"
 	"math"
 	"strings"
+	"sync"
 	"time"
 	// 空白导入（_）仅触发 time/tzdata 包的 init()：将标准库 IANA 时区数据库编译进二进制，
 	// 确保精简容器（无系统 tzdata 文件）及零 CGO 环境下始终可加载任意时区。
@@ -14,6 +15,9 @@ import (
 
 // DefaultTimezone 为未显式传递时区参数时的默认 IANA 时区。
 const DefaultTimezone = "Asia/Shanghai"
+
+// maxCachedLocations 限制已验证 IANA 时区的内存缓存条目上限（合法 IANA 时区总数约 400+，上限 128 覆盖常规家庭与多时区访问并防内存无界增长）。
+const maxCachedLocations = 128
 
 // DateLayout 为标准本地日期格式。
 // Go 不使用 YYYY-MM-DD 占位符，而是固定以参考时刻 "2006-01-02 15:04:05" 的对应数字作为格式化模板。
@@ -25,20 +29,58 @@ const MaxFutureSkew = 5 * time.Minute
 // ErrInvalidTimezone 表示传入了无法识别的 IANA 时区名称。
 var ErrInvalidTimezone = errors.New("时区参数无效")
 
-// LoadLocation 解析 IANA 时区名称；空字符串回落为 [DefaultTimezone]（Asia/Shanghai）。
+// defaultLocation 在包初始化时预加载默认时区（因已内嵌 time/tzdata，始终可用），供全仓 nil 时区回退复用。
+var defaultLocation = func() *time.Location {
+	loc, err := time.LoadLocation(DefaultTimezone)
+	if err != nil {
+		return time.UTC
+	}
+	return loc
+}()
+
+var (
+	locationCacheMu sync.RWMutex
+	locationCache   = make(map[string]*time.Location, 8)
+)
+
+// OrDefaultLocation 在传入时区为 nil 时回退到缓存的 [DefaultTimezone]（Asia/Shanghai）。
+func OrDefaultLocation(loc *time.Location) *time.Location {
+	if loc != nil {
+		return loc
+	}
+	return defaultLocation
+}
+
+// LoadLocation 解析 IANA 时区名称并复用进程内有界缓存；空字符串与默认时区直接命中预加载的 [DefaultTimezone]（Asia/Shanghai）。
 func LoadLocation(tz string) (*time.Location, error) {
 	trimmed := strings.TrimSpace(tz)
-	if trimmed == "" {
-		trimmed = DefaultTimezone
+	if trimmed == "" || trimmed == DefaultTimezone {
+		return defaultLocation, nil
 	}
 	// 拒绝 "Local" 以免依赖宿主机不确定时区配置。
 	if strings.EqualFold(trimmed, "local") {
 		return nil, ErrInvalidTimezone
 	}
+
+	locationCacheMu.RLock()
+	if cached, ok := locationCache[trimmed]; ok {
+		locationCacheMu.RUnlock()
+		return cached, nil
+	}
+	locationCacheMu.RUnlock()
+
 	loc, err := time.LoadLocation(trimmed)
 	if err != nil {
 		return nil, ErrInvalidTimezone
 	}
+
+	// 仅在 time.LoadLocation 校验通过后写入缓存，且超过容量上限时不再扩张以防内存膨胀。
+	locationCacheMu.Lock()
+	if len(locationCache) < maxCachedLocations {
+		locationCache[trimmed] = loc
+	}
+	locationCacheMu.Unlock()
+
 	return loc, nil
 }
 

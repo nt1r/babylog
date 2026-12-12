@@ -2,7 +2,6 @@ package httpapi
 
 import (
 	"context"
-	"errors"
 	"log/slog"
 	"net/http"
 
@@ -25,30 +24,13 @@ func newRecordsHandler(recordStore *records.Store, logger *slog.Logger) *records
 	}
 }
 
-// handleRecordErr 将 records 领域错误统一映射为 HTTP 状态码与中文 JSON：
-// errors.As 匹配带自定义消息的 [*records.ValidationError]（400），errors.Is 匹配哨兵错误 [records.ErrNotFound]（404），
-// 其余未预期底层错误仅记录脱敏日志并返回 500。
-func (h *recordsHandler) handleRecordErr(c *gin.Context, op string, err error) {
-	var valErr *records.ValidationError
-	if errors.As(err, &valErr) {
-		c.JSON(http.StatusBadRequest, gin.H{"error": valErr.Error()})
-		return
-	}
-	if errors.Is(err, records.ErrNotFound) {
-		c.JSON(http.StatusNotFound, gin.H{"error": err.Error()})
-		return
-	}
-	h.logger.Error(op+" failed", "error", err)
-	c.JSON(http.StatusInternalServerError, gin.H{"error": "服务器暂时无法处理请求"})
-}
-
 // recordCRUD 是泛型 CRUD 方法集（类型参数 Rec=记录模型、In=写入载荷、Sum=每日小计），
 // 用于将四类记录各自的 Store 方法绑定到统一的路由注册模板 `registerRecordRoutes`。
 type recordCRUD[Rec any, In any, Sum any] struct {
 	opPrefix string
 	list     func(context.Context, int64, records.ListFilter) (*records.ListResult[Rec, Sum], error)
-	create   func(context.Context, int64, In) (*Rec, error)
-	update   func(context.Context, int64, int64, In) (*Rec, error)
+	create   func(context.Context, int64, In, ...records.WriteOptions) (*Rec, error)
+	update   func(context.Context, int64, int64, In, ...records.WriteOptions) (*Rec, error)
 	delete   func(context.Context, int64, int64) error
 }
 
@@ -71,7 +53,7 @@ func registerRecordRoutes[Rec any, In any, Sum any](
 		}
 		res, err := crud.list(c.Request.Context(), babyID, filter)
 		if err != nil {
-			h.handleRecordErr(c, "list"+crud.opPrefix, err)
+			writeAPIError(c, h.logger, "list"+crud.opPrefix, err)
 			return
 		}
 		c.JSON(http.StatusOK, res)
@@ -87,9 +69,13 @@ func registerRecordRoutes[Rec any, In any, Sum any](
 			c.JSON(status, gin.H{"error": msg})
 			return
 		}
-		rec, err := crud.create(c.Request.Context(), babyID, input)
+		force, ok := parseForceQuery(c)
+		if !ok {
+			return
+		}
+		rec, err := crud.create(c.Request.Context(), babyID, input, records.WriteOptions{Force: force})
 		if err != nil {
-			h.handleRecordErr(c, "create"+crud.opPrefix, err)
+			writeAPIError(c, h.logger, "create"+crud.opPrefix, err)
 			return
 		}
 		c.JSON(http.StatusCreated, gin.H{"record": rec})
@@ -109,9 +95,13 @@ func registerRecordRoutes[Rec any, In any, Sum any](
 			c.JSON(status, gin.H{"error": msg})
 			return
 		}
-		rec, err := crud.update(c.Request.Context(), babyID, id, input)
+		force, ok := parseForceQuery(c)
+		if !ok {
+			return
+		}
+		rec, err := crud.update(c.Request.Context(), babyID, id, input, records.WriteOptions{Force: force})
 		if err != nil {
-			h.handleRecordErr(c, "update"+crud.opPrefix, err)
+			writeAPIError(c, h.logger, "update"+crud.opPrefix, err)
 			return
 		}
 		c.JSON(http.StatusOK, gin.H{"record": rec})
@@ -127,7 +117,7 @@ func registerRecordRoutes[Rec any, In any, Sum any](
 			return
 		}
 		if err := crud.delete(c.Request.Context(), babyID, id); err != nil {
-			h.handleRecordErr(c, "delete"+crud.opPrefix, err)
+			writeAPIError(c, h.logger, "delete"+crud.opPrefix, err)
 			return
 		}
 		c.JSON(http.StatusOK, gin.H{"deleted": true})
@@ -170,21 +160,25 @@ func (h *recordsHandler) registerRoutes(group *gin.RouterGroup) {
 	})
 }
 
-// getDefaults 处理 GET /api/babies/:babyId/records/defaults，汇总返回前端快捷录入所需的智能默认值。
+// getDefaults 处理 GET /api/babies/:babyId/records/defaults，按可选 ?tz= 本地时区汇总返回智能默认值与预测结果。
 func (h *recordsHandler) getDefaults(c *gin.Context) {
 	babyID, ok := mustBabyID(c)
 	if !ok {
 		return
 	}
-	defaults, err := h.recordStore.GetSmartDefaults(c.Request.Context(), babyID)
+	loc, ok := parseTimezoneQuery(c)
+	if !ok {
+		return
+	}
+	defaults, err := h.recordStore.GetSmartDefaults(c.Request.Context(), babyID, loc)
 	if err != nil {
-		h.handleRecordErr(c, "getDefaults", err)
+		writeAPIError(c, h.logger, "getDefaults", err)
 		return
 	}
 	c.JSON(http.StatusOK, defaults)
 }
 
-// batchCreate 处理 POST /api/babies/:babyId/records/batch，在单事务内原子创建多条喂养与护理记录（201 / 400）。
+// batchCreate 处理 POST /api/babies/:babyId/records/batch，在单事务内原子创建多条喂养与护理记录（201 / 400 / 409，支持 ?force=true 确认放行）。
 func (h *recordsHandler) batchCreate(c *gin.Context) {
 	babyID, ok := mustBabyID(c)
 	if !ok {
@@ -195,9 +189,13 @@ func (h *recordsHandler) batchCreate(c *gin.Context) {
 		c.JSON(status, gin.H{"error": msg})
 		return
 	}
-	res, err := h.recordStore.BatchCreate(c.Request.Context(), babyID, input)
+	force, ok := parseForceQuery(c)
+	if !ok {
+		return
+	}
+	res, err := h.recordStore.BatchCreate(c.Request.Context(), babyID, input, records.WriteOptions{Force: force})
 	if err != nil {
-		h.handleRecordErr(c, "batchCreateRecords", err)
+		writeAPIError(c, h.logger, "batchCreateRecords", err)
 		return
 	}
 	c.JSON(http.StatusCreated, res)

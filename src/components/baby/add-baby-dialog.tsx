@@ -1,59 +1,52 @@
 import { useNavigate } from '@tanstack/react-router';
-import { format } from 'date-fns';
-import { AlertCircle, Baby, ChevronDown, ChevronUp } from 'lucide-react';
-import { type FormEvent, useEffect, useState } from 'react';
+import { AlertCircle, Baby } from 'lucide-react';
+import { type FormEvent, useEffect, useRef, useState } from 'react';
+import { BabyProfileFormFields } from '@/components/baby/baby-profile-form-fields';
 import { Alert, AlertTitle } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
-import { QuickChip } from '@/components/ui/choice-controls';
-import { DatePicker } from '@/components/ui/date-picker';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
-import { Field, FieldError, FieldGroup, FieldLabel } from '@/components/ui/field';
-import { Input } from '@/components/ui/input';
 import { Spinner } from '@/components/ui/spinner';
 import { toast } from '@/components/ui/toast';
 import {
-  BABY_GENDER_LABELS,
   type BabyFormValidationErrors,
-  type BabyGender,
+  type BabyProfileDraft,
+  createBabyProfileDraft,
   MAX_BABIES_PER_USER,
   useActiveBaby,
   useCreateBabyMutation,
   validateBabyProfileForm,
 } from '@/lib/baby';
+import { formatLocalDateKey } from '@/lib/time';
 import { useOverlayStore } from '@/stores/overlays';
 
-const GENDER_OPTIONS: ReadonlyArray<BabyGender> = ['male', 'female', 'unknown'];
+interface AddBabyDialogProps {
+  readonly open: boolean;
+  readonly onOpenChangeComplete?: (open: boolean) => void;
+}
 
 /**
  * 全局新增宝宝档案弹窗：挂载在 AppShell 顶层并由 useOverlayStore 驱动，
  * 避免移动端侧边栏 Drawer 收起卸载子树时把已打开的弹窗一并卸载。
  */
-export function AddBabyDialog() {
+export function AddBabyDialog({ open, onOpenChangeComplete }: AddBabyDialogProps) {
   const navigate = useNavigate();
-  const open = useOverlayStore((state) => state.active === 'add-baby');
   const closeOverlay = useOverlayStore((state) => state.close);
   const { babies } = useActiveBaby();
   const createBaby = useCreateBabyMutation();
   const currentCount = babies.length;
-  const todayStr = format(new Date(), 'yyyy-MM-dd');
+  const todayStr = formatLocalDateKey(new Date());
 
-  const [nickname, setNickname] = useState('');
-  const [birthDate, setBirthDate] = useState(todayStr);
-  const [gender, setGender] = useState<BabyGender>('unknown');
+  const [draft, setDraft] = useState<BabyProfileDraft>(() => createBabyProfileDraft(null, todayStr));
   const [showOptional, setShowOptional] = useState(false);
-  const [birthWeight, setBirthWeight] = useState('');
-  const [birthHeight, setBirthHeight] = useState('');
   const [submitError, setSubmitError] = useState('');
   const [fieldErrors, setFieldErrors] = useState<BabyFormValidationErrors>({});
+  // 同步防重入锁：POST /api/babies 允许同户重名，防止 React 重渲染前连点创建重复宝宝档案。
+  const submitLockRef = useRef(false);
 
   useEffect(() => {
     if (!open) return;
-    setNickname('');
-    setBirthDate(format(new Date(), 'yyyy-MM-dd'));
-    setGender('unknown');
+    setDraft(createBabyProfileDraft(null, formatLocalDateKey(new Date())));
     setShowOptional(false);
-    setBirthWeight('');
-    setBirthHeight('');
     setSubmitError('');
     setFieldErrors({});
   }, [open]);
@@ -62,16 +55,9 @@ export function AddBabyDialog() {
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (createBaby.isPending || atLimit) return;
+    if (submitLockRef.current || createBaby.isPending || atLimit) return;
 
-    const { payload, errors } = validateBabyProfileForm({
-      nickname,
-      birthDate,
-      gender,
-      birthWeight,
-      birthHeight,
-      todayStr,
-    });
+    const { payload, errors } = validateBabyProfileForm({ ...draft, todayStr });
     if (!payload) {
       if (errors.birthWeight || errors.birthHeight) {
         setShowOptional(true);
@@ -80,6 +66,7 @@ export function AddBabyDialog() {
       return;
     }
 
+    submitLockRef.current = true;
     setSubmitError('');
     setFieldErrors({});
     try {
@@ -100,6 +87,8 @@ export function AddBabyDialog() {
       closeOverlay('add-baby');
     } catch (cause) {
       setSubmitError(cause instanceof Error ? cause.message : '添加宝宝失败，请稍后重试。');
+    } finally {
+      submitLockRef.current = false;
     }
   }
 
@@ -110,6 +99,7 @@ export function AddBabyDialog() {
       onOpenChange={(nextOpen) => {
         if (!nextOpen && !createBaby.isPending) closeOverlay('add-baby');
       }}
+      onOpenChangeComplete={onOpenChangeComplete}
     >
       <DialogContent className="max-w-md">
         <DialogHeader>
@@ -135,124 +125,23 @@ export function AddBabyDialog() {
           </Alert>
         ) : (
           <form onSubmit={handleSubmit} noValidate className="flex flex-col gap-4">
-            <FieldGroup className="gap-3.5">
-              <Field invalid={Boolean(fieldErrors.nickname)}>
-                <FieldLabel htmlFor="add-baby-nickname">宝宝昵称 / 小名</FieldLabel>
-                <Input
-                  id="add-baby-nickname"
-                  value={nickname}
-                  maxLength={32}
-                  disabled={createBaby.isPending}
-                  placeholder="例如：小汤圆、二宝"
-                  aria-invalid={Boolean(fieldErrors.nickname)}
-                  onChange={(event) => {
-                    setNickname(event.target.value);
-                    if (fieldErrors.nickname) setFieldErrors((prev) => ({ ...prev, nickname: undefined }));
-                  }}
-                />
-                <FieldError>{fieldErrors.nickname}</FieldError>
-              </Field>
-
-              <Field invalid={Boolean(fieldErrors.birthDate)}>
-                <FieldLabel htmlFor="add-baby-birth-date">出生日期</FieldLabel>
-                <DatePicker
-                  id="add-baby-birth-date"
-                  captionLayout="dropdown"
-                  max={todayStr}
-                  value={birthDate}
-                  disabled={createBaby.isPending}
-                  invalid={Boolean(fieldErrors.birthDate)}
-                  ariaLabel="出生日期"
-                  drawerTitle="宝宝出生日期"
-                  onChange={(nextDate) => {
-                    setBirthDate(nextDate);
-                    if (fieldErrors.birthDate) setFieldErrors((prev) => ({ ...prev, birthDate: undefined }));
-                  }}
-                />
-                <FieldError>{fieldErrors.birthDate}</FieldError>
-              </Field>
-
-              <div className="space-y-2">
-                <p className="text-[13px] font-medium text-foreground">性别</p>
-                <div className="flex flex-wrap gap-2">
-                  {GENDER_OPTIONS.map((g) => (
-                    <QuickChip
-                      key={g}
-                      variant="outline"
-                      active={gender === g}
-                      disabled={createBaby.isPending}
-                      onClick={() => setGender(g)}
-                      className="h-9 px-3.5 text-sm"
-                    >
-                      {BABY_GENDER_LABELS[g]}
-                    </QuickChip>
-                  ))}
-                </div>
-              </div>
-
-              <div>
-                <button
-                  type="button"
-                  disabled={createBaby.isPending}
-                  onClick={() => setShowOptional((v) => !v)}
-                  className="inline-flex cursor-pointer items-center gap-1 text-xs font-medium text-muted-foreground hover:text-foreground disabled:pointer-events-none disabled:opacity-50"
-                >
-                  {showOptional ? <ChevronUp className="size-3.5" /> : <ChevronDown className="size-3.5" />}
-                  补充出生体重与身高（可选）
-                </button>
-
-                {showOptional ? (
-                  <div className="mt-3 grid grid-cols-2 gap-3">
-                    <Field invalid={Boolean(fieldErrors.birthWeight)}>
-                      <FieldLabel htmlFor="add-baby-weight">出生体重（kg）</FieldLabel>
-                      <Input
-                        id="add-baby-weight"
-                        type="number"
-                        step="0.01"
-                        min="0.3"
-                        max="15"
-                        inputMode="decimal"
-                        placeholder="如 3.35"
-                        disabled={createBaby.isPending}
-                        className="tabular-nums"
-                        aria-invalid={Boolean(fieldErrors.birthWeight)}
-                        value={birthWeight}
-                        onChange={(event) => {
-                          setBirthWeight(event.target.value);
-                          if (fieldErrors.birthWeight) {
-                            setFieldErrors((prev) => ({ ...prev, birthWeight: undefined }));
-                          }
-                        }}
-                      />
-                      <FieldError>{fieldErrors.birthWeight}</FieldError>
-                    </Field>
-                    <Field invalid={Boolean(fieldErrors.birthHeight)}>
-                      <FieldLabel htmlFor="add-baby-height">出生身高（cm）</FieldLabel>
-                      <Input
-                        id="add-baby-height"
-                        type="number"
-                        step="0.1"
-                        min="20"
-                        max="100"
-                        inputMode="decimal"
-                        placeholder="如 50.0"
-                        disabled={createBaby.isPending}
-                        className="tabular-nums"
-                        aria-invalid={Boolean(fieldErrors.birthHeight)}
-                        value={birthHeight}
-                        onChange={(event) => {
-                          setBirthHeight(event.target.value);
-                          if (fieldErrors.birthHeight) {
-                            setFieldErrors((prev) => ({ ...prev, birthHeight: undefined }));
-                          }
-                        }}
-                      />
-                      <FieldError>{fieldErrors.birthHeight}</FieldError>
-                    </Field>
-                  </div>
-                ) : null}
-              </div>
-            </FieldGroup>
+            <BabyProfileFormFields
+              idPrefix="add-baby"
+              draft={draft}
+              errors={fieldErrors}
+              todayStr={todayStr}
+              disabled={createBaby.isPending}
+              layout="stacked"
+              genderStyle="chips"
+              nicknameLabel="宝宝昵称 / 小名"
+              nicknamePlaceholder="例如：小汤圆、二宝"
+              fieldGroupClassName="gap-3.5"
+              optionalCollapsible
+              showOptional={showOptional}
+              onToggleOptional={() => setShowOptional((v) => !v)}
+              onChange={(patch) => setDraft((prev) => ({ ...prev, ...patch }))}
+              onClearError={(field) => setFieldErrors((prev) => ({ ...prev, [field]: undefined }))}
+            />
 
             {submitError ? (
               <Alert variant="destructive">

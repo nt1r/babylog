@@ -24,11 +24,27 @@ const RECORD_CATEGORIES = ['feeding', 'sleep', 'care', 'health'];
  */
 const OPENSPEC_RESERVED_FIELDS = new Map([
   ['baby.Profile.created_at', 'openspec/specs/baby-profile/spec.md（宝宝档案响应契约字段）'],
-  ['dashboard.PeriodActiveDays.care_days', 'openspec/specs/dashboard-insights/spec.md（周期活跃天数四类分项）'],
+  ['dashboard.PeriodActiveDays.care_days', 'openspec/specs/dashboard-insights/spec.md（周期活跃天数三类分项）'],
 ]);
 
 /** 仅用于反序列化请求体或内部配置的 Go 结构体后缀，不作为响应字段消费检查目标。 */
 const REQUEST_ONLY_STRUCT_RE = /(?:Input|Request|Filter|Options|Config)$/;
+
+/** 非业务响应模型的基础设施 Go 包排除表（其余 backend/internal/* 目录自动纳入响应字段审计）。 */
+const INFRA_INTERNAL_PKGS = new Set(['config', 'database', 'httpapi', 'integration', 'timeutil', 'webui']);
+
+/**
+ * 自动发现 backend/internal/ 下的全部 Go 领域包目录（排除纯基础设施包），新增领域包无需手工维护清单。
+ * @param {string} internalDir
+ */
+export function discoverDomainPackages(internalDir) {
+  if (!fs.existsSync(internalDir)) return [];
+  return fs
+    .readdirSync(internalDir, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory() && !INFRA_INTERNAL_PKGS.has(entry.name))
+    .map((entry) => entry.name)
+    .sort();
+}
 
 /** 递归枚举目录下满足条件的文件并按路径升序返回。 */
 function walkFiles(dir, predicate) {
@@ -451,6 +467,132 @@ export function stripTopLevelTypeBlocks(source) {
 }
 
 /**
+ * 按前端运行时源码分类后端响应字段的消费状态，并标出被同名字段全局词法扫描遮蔽的白名单条目。
+ * @param {Array<{ key: string, pkg: string, structName: string, jsonField: string }>} goFields
+ * @param {string} runtimeCorpus
+ * @param {Map<string, string>} reservedMap
+ */
+export function classifyResponseFields(goFields, runtimeCorpus, reservedMap = OPENSPEC_RESERVED_FIELDS) {
+  /** @type {Array<{ key: string, reason: string }>} */
+  const reservedFields = [];
+  /** @type {Array<{ key: string, jsonField: string, reason: string }>} */
+  const maskedReservedFields = [];
+  /** @type {Array<{ key: string, jsonField: string }>} */
+  const unreferencedFields = [];
+  /** @type {Set<string>} */
+  const seenKeys = new Set();
+
+  for (const field of goFields) {
+    if (seenKeys.has(field.key)) continue;
+    seenKeys.add(field.key);
+
+    const tokenRe = new RegExp(`\\b${field.jsonField}\\b`);
+    const reservedReason = reservedMap.get(field.key);
+    if (tokenRe.test(runtimeCorpus)) {
+      if (reservedReason) {
+        maskedReservedFields.push({ key: field.key, jsonField: field.jsonField, reason: reservedReason });
+      }
+      continue;
+    }
+
+    if (reservedReason) {
+      reservedFields.push({ key: field.key, reason: reservedReason });
+    } else {
+      unreferencedFields.push({ key: field.key, jsonField: field.jsonField });
+    }
+  }
+
+  return {
+    goFieldCount: seenKeys.size,
+    reservedFields,
+    maskedReservedFields,
+    unreferencedFields,
+  };
+}
+
+/**
+ * 按调用方作用域核查 `src/lib/*.ts` 中各 `*Response` 接口声明的顶层响应字段，
+ * 拦截被其他接口同名字段全局词法命中遮蔽的未消费字段（如两处接口共用 start_date 但仅一处消费）。
+ * @param {Array<{ path: string, raw: string, runtime: string }>} srcFiles
+ * @param {Set<string>} [exemptFields]
+ */
+export function auditScopedFrontendResponses(srcFiles, exemptFields = new Set()) {
+  /** @type {Array<{ libFile: string, fnName: string, ifaceName: string, field: string }>} */
+  const unconsumed = [];
+  const seen = new Set();
+
+  for (const file of srcFiles) {
+    const normalizedPath = file.path.split(path.sep).join('/');
+    if (!normalizedPath.includes('src/lib/')) continue;
+
+    // 1. 提取该文件内声明的全部顶层 `*Response` 接口及其蛇形字段名。
+    /** @type {Map<string, string[]>} */
+    const responseIfaces = new Map();
+    const ifaceRe = /(?:export\s+)?interface\s+(\w+Response)\s*\{([\s\S]*?)\n\}/g;
+    for (const match of file.raw.matchAll(ifaceRe)) {
+      const ifaceName = match[1];
+      /** @type {string[]} */
+      const fields = [];
+      for (const rawLine of (match[2] ?? '').split('\n')) {
+        const line = rawLine.trim();
+        if (!line || line.startsWith('//') || line.startsWith('/*') || line.startsWith('*')) continue;
+        const fm = line.match(/^(?:readonly\s+)?([a-z][a-z0-9_]*)\??\s*:/);
+        if (fm) fields.push(fm[1]);
+      }
+      if (fields.length > 0) responseIfaces.set(ifaceName, fields);
+    }
+    if (responseIfaces.size === 0) continue;
+
+    // 2. 用括号平衡扫描定位每个导出函数体（兼容多行参数列表与泛型返回声明）。
+    const exportFnRe = /export\s+(?:async\s+)?function\s+(\w+)\s*\(/g;
+    for (const fnMatch of file.raw.matchAll(exportFnRe)) {
+      const fnName = fnMatch[1];
+      const startIdx = fnMatch.index ?? 0;
+      const bodyOpenIdx = file.raw.indexOf('{', startIdx);
+      if (bodyOpenIdx < 0) continue;
+      let depth = 0;
+      let endIdx = bodyOpenIdx;
+      for (let i = bodyOpenIdx; i < file.raw.length; i++) {
+        const ch = file.raw[i];
+        if (ch === '{') depth++;
+        else if (ch === '}') {
+          depth--;
+          if (depth === 0) {
+            endIdx = i;
+            break;
+          }
+        }
+      }
+      const fnSource = file.raw.slice(startIdx, endIdx + 1);
+
+      for (const [ifaceName, fields] of responseIfaces) {
+        if (!new RegExp(`\\b${ifaceName}\\b`).test(fnSource)) continue;
+        const fnRe = new RegExp(`\\b${fnName}\\b`);
+        const ifaceRefRe = new RegExp(`\\b${ifaceName}\\b`);
+        const consumerCorpus = srcFiles
+          .filter((f) => f.path === file.path || fnRe.test(f.runtime) || ifaceRefRe.test(f.raw))
+          .map((f) => f.runtime)
+          .join('\n');
+
+        for (const field of fields) {
+          const exemptKey = `${ifaceName}.${field}`;
+          if (exemptFields.has(exemptKey)) continue;
+          const propRe = new RegExp(`(?:\\.|\\?\\.|\\{|,)\\s*${field}\\b`);
+          if (!propRe.test(consumerCorpus)) {
+            const dedupKey = `${normalizedPath}:${ifaceName}.${field}`;
+            if (seen.has(dedupKey)) continue;
+            seen.add(dedupKey);
+            unconsumed.push({ libFile: normalizedPath, fnName, ifaceName, field });
+          }
+        }
+      }
+    }
+  }
+
+  return unconsumed;
+}
+
+/**
  * 执行全仓只读契约审计并返回结构化结果。
  */
 function runAudit() {
@@ -473,8 +615,8 @@ function runAudit() {
 
   const unusedEndpoints = backendRoutes.filter((route) => !frontendCalls.has(route.normalized));
 
-  // 扫描 Go 领域响应结构体字段
-  const domainPkgs = ['auth', 'baby', 'records', 'dashboard', 'vaccines'];
+  // 自动发现 Go 领域包并扫描响应结构体字段
+  const domainPkgs = discoverDomainPackages(path.join(repoRoot, 'backend', 'internal'));
   /** @type {Array<{ key: string, pkg: string, structName: string, jsonField: string }>} */
   const goFields = [];
   for (const pkg of domainPkgs) {
@@ -484,41 +626,23 @@ function runAudit() {
     }
   }
 
-  // 合并全部前端运行时源码文本用于字段消费检索
+  // 合并全部前端运行时源码文本用于字段消费检索，并保留单文件切分供作用域审计使用
   const srcDir = path.join(repoRoot, 'src');
-  const runtimeCorpus = walkFiles(srcDir, (p) => /\.(ts|tsx)$/.test(p) && !p.endsWith('routeTree.gen.ts'))
-    .map((file) => stripTopLevelTypeBlocks(fs.readFileSync(file, 'utf8')))
-    .join('\n');
+  const srcFiles = walkFiles(srcDir, (p) => /\.(ts|tsx)$/.test(p) && !p.endsWith('routeTree.gen.ts')).map((file) => {
+    const raw = fs.readFileSync(file, 'utf8');
+    return { path: file, raw, runtime: stripTopLevelTypeBlocks(raw) };
+  });
+  const runtimeCorpus = srcFiles.map((f) => f.runtime).join('\n');
 
-  /** @type {Array<{ key: string, reason: string }>} */
-  const reservedFields = [];
-  /** @type {Array<{ key: string, jsonField: string }>} */
-  const unreferencedFields = [];
-  /** @type {Set<string>} */
-  const seenKeys = new Set();
-
-  for (const field of goFields) {
-    if (seenKeys.has(field.key)) continue;
-    seenKeys.add(field.key);
-
-    const tokenRe = new RegExp(`\\b${field.jsonField}\\b`);
-    if (tokenRe.test(runtimeCorpus)) continue;
-
-    const reservedReason = OPENSPEC_RESERVED_FIELDS.get(field.key);
-    if (reservedReason) {
-      reservedFields.push({ key: field.key, reason: reservedReason });
-    } else {
-      unreferencedFields.push({ key: field.key, jsonField: field.jsonField });
-    }
-  }
+  const fieldStats = classifyResponseFields(goFields, runtimeCorpus);
+  const scopedUnconsumedFields = auditScopedFrontendResponses(srcFiles);
 
   return {
     backendRoutes,
     frontendCalls,
     unusedEndpoints,
-    goFieldCount: seenKeys.size,
-    reservedFields,
-    unreferencedFields,
+    scopedUnconsumedFields,
+    ...fieldStats,
   };
 }
 
@@ -592,19 +716,84 @@ export function useDemo(d: Demo) {
 `);
   assert.ok(!stripped.includes('only_in_type'));
   assert.ok(stripped.includes('used_at_runtime'));
+
+  const classified = classifyResponseFields(
+    [
+      { key: 'baby.Profile.created_at', pkg: 'baby', structName: 'Profile', jsonField: 'created_at' },
+      { key: 'dashboard.Summary.care_days', pkg: 'dashboard', structName: 'Summary', jsonField: 'care_days' },
+      { key: 'baby.Profile.dead_field', pkg: 'baby', structName: 'Profile', jsonField: 'dead_field' },
+    ],
+    'const x = admin.created_at;',
+    new Map([
+      ['baby.Profile.created_at', 'spec-a'],
+      ['dashboard.Summary.care_days', 'spec-b'],
+    ]),
+  );
+  assert.deepEqual(
+    classified.maskedReservedFields.map((f) => f.key),
+    ['baby.Profile.created_at'],
+  );
+  assert.deepEqual(
+    classified.reservedFields.map((f) => f.key),
+    ['dashboard.Summary.care_days'],
+  );
+  assert.deepEqual(
+    classified.unreferencedFields.map((f) => f.key),
+    ['baby.Profile.dead_field'],
+  );
+
+  // 作用域审计自检：两个接口均声明 start_date 时，仅一处消费须精准揪出另一处的未消费字段，同时放行透传类型给子组件消费的场景。
+  const scopedLibRaw = `
+interface MainResponse {
+  start_date: string;
+  items: string[];
+}
+interface CalendarResponse {
+  start_date: string;
+  dates: string[];
+}
+export function useMainQuery() {
+  return fetch<MainResponse>('/main');
+}
+export function useCalendarQuery() {
+  return fetch<CalendarResponse>('/cal');
+}
+`;
+  const scopedMainPage = `const q = useMainQuery(); console.log(q.data.start_date, q.data.items);`;
+  const scopedCalWidget = `const c = useCalendarQuery(); console.log(c.data.dates);`;
+  const scopedRes = auditScopedFrontendResponses([
+    { path: 'src/lib/demo.ts', raw: scopedLibRaw, runtime: stripTopLevelTypeBlocks(scopedLibRaw) },
+    { path: 'src/routes/demo.tsx', raw: scopedMainPage, runtime: scopedMainPage },
+    { path: 'src/components/cal.tsx', raw: scopedCalWidget, runtime: scopedCalWidget },
+  ]);
+  assert.deepEqual(
+    scopedRes.map((r) => `${r.ifaceName}.${r.field}`),
+    ['CalendarResponse.start_date'],
+  );
 }
 
 const isEntrypoint = process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href;
 
 if (isEntrypoint) {
-  const args = new Set(process.argv.slice(2));
-  if (args.has('--self-test')) {
+  let runSelfTestFlag = false;
+  let strict = false;
+  for (const arg of process.argv.slice(2)) {
+    if (arg === '--self-test') {
+      runSelfTestFlag = true;
+    } else if (arg === '--strict') {
+      strict = true;
+    } else {
+      console.error(`未知参数：${arg}（仅支持 --self-test 或 --strict）`);
+      process.exit(1);
+    }
+  }
+
+  if (runSelfTestFlag) {
     runSelfTest();
     console.log('audit-api-contract: self-test passed');
     process.exit(0);
   }
 
-  const strict = args.has('--strict');
   const result = runAudit();
 
   console.log(`=== 前后端 API 契约只读审计 ===`);
@@ -620,12 +809,31 @@ if (isEntrypoint) {
   for (const item of result.reservedFields) {
     console.log(`  [契约保留] ${item.key} — ${item.reason}`);
   }
+  if (result.maskedReservedFields.length > 0) {
+    console.log(`被同名字段全局词法命中遮蔽的契约保留字段: ${result.maskedReservedFields.length}`);
+    for (const item of result.maskedReservedFields) {
+      console.log(
+        `  [同名遮蔽] ${item.key} — 存在同名 "${item.jsonField}" 消费，修改时须按结构体人工核对（${item.reason}）`,
+      );
+    }
+  }
   console.log(`未豁免的未消费响应字段: ${result.unreferencedFields.length}`);
   for (const item of result.unreferencedFields) {
     console.log(`  [待核对字段] ${item.key}`);
   }
+  if (result.scopedUnconsumedFields.length > 0) {
+    console.log(`按调用方作用域检出的未消费顶层响应字段: ${result.scopedUnconsumedFields.length}`);
+    for (const item of result.scopedUnconsumedFields) {
+      console.log(`  [作用域未消费] ${item.ifaceName}.${item.field} (${item.libFile} via ${item.fnName})`);
+    }
+  }
 
-  if (strict && (result.unusedEndpoints.length > 0 || result.unreferencedFields.length > 0)) {
+  if (
+    strict &&
+    (result.unusedEndpoints.length > 0 ||
+      result.unreferencedFields.length > 0 ||
+      result.scopedUnconsumedFields.length > 0)
+  ) {
     process.exit(1);
   }
 }

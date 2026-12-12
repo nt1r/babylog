@@ -97,7 +97,8 @@ interface DashboardVaccineCardProps {
 /** 首页看板疫苗接种计划与免疫进度卡片。 */
 export function DashboardVaccineCard({ overview, isLoading, isError, onRetry }: DashboardVaccineCardProps) {
   const focus = overview?.summary.next_focus ?? null;
-  const { showBirthConfirm, birthPendingDoses, focusDoses, nipPercent } = selectDashboardVaccineCardFocus(overview);
+  const { showBirthConfirm, birthPendingDoses, focusDoses, nipPercent, dueSoonTotal, overdueTotal } =
+    selectDashboardVaccineCardFocus(overview);
 
   return (
     <Card className="flex h-full flex-col justify-between">
@@ -229,7 +230,7 @@ export function DashboardVaccineCard({ overview, isLoading, isError, onRetry }: 
               className="h-2 w-full overflow-hidden rounded-full bg-muted"
             >
               <div
-                className="h-full rounded-full bg-primary transition-all duration-300"
+                className="h-full rounded-full bg-primary transition-[width] duration-300"
                 style={{ width: `${nipPercent}%` }}
               />
             </div>
@@ -243,21 +244,17 @@ export function DashboardVaccineCard({ overview, isLoading, isError, onRetry }: 
               <p className="text-xs text-muted-foreground">已预约</p>
             </div>
             <div className="rounded-xl border border-border/70 bg-muted/30 px-2 py-1.5 text-center">
-              <p className="text-sm font-semibold text-warning-soft-foreground tabular-nums">
-                {overview.summary.due_soon_count + overview.summary.scheduled_soon_count}
-              </p>
+              <p className="text-sm font-semibold text-warning-soft-foreground tabular-nums">{dueSoonTotal}</p>
               <p className="text-xs text-muted-foreground">近期</p>
             </div>
             <div className="rounded-xl border border-border/70 bg-muted/30 px-2 py-1.5 text-center">
               <p
                 className={cn(
                   'text-sm font-semibold tabular-nums',
-                  overview.summary.overdue_count + overview.summary.scheduled_overdue_count > 0
-                    ? 'text-destructive'
-                    : 'text-muted-foreground',
+                  overdueTotal > 0 ? 'text-destructive' : 'text-muted-foreground',
                 )}
               >
-                {overview.summary.overdue_count + overview.summary.scheduled_overdue_count}
+                {overdueTotal}
               </p>
               <p className="text-xs text-muted-foreground">待补种</p>
             </div>

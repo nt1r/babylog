@@ -102,9 +102,7 @@ func accumulateSleepSummary(sum *SleepDailySummary, r SleepRecord, mins int) {
 // accumulateSleepByLocalDay 将睡眠记录切片按本地自然日边界切分并累加为每日睡眠小计；
 // allowedKeys 非空时仅保留指定自然日键，避免列表反查出的跨夜睡眠将非当前页相邻日混入结果。
 func accumulateSleepByLocalDay(sleeps []SleepRecord, loc *time.Location, allowedKeys map[string]struct{}) map[string]SleepDailySummary {
-	if loc == nil {
-		loc, _ = timeutil.LoadLocation("")
-	}
+	loc = timeutil.OrDefaultLocation(loc)
 	summaries := make(map[string]SleepDailySummary, len(allowedKeys))
 	for _, r := range sleeps {
 		st, err1 := timeutil.ParseTimestamp(r.StartedAt)
@@ -154,16 +152,14 @@ func isHealthAscending(items []HealthRecord) bool {
 }
 
 // SummarizeByLocalDay 按指定本地时区将窗口快照内的五类照护记录统一聚合为本地自然日小计，
-// 供首页看板今日 KPI、多日趋势与 Excel 导出共用单一聚合口径；
+// 供首页看板今日 KPI、多日趋势、每日日志与 Excel 导出共用单一聚合口径；
 // 生长测量与出牙说明利用 UTC RFC3339 字典序等价时刻顺序的特性，内置按 (RecordedAt, ID) 升序决胜，不依赖调用方提前排序。
 func (s *WindowSnapshot) SummarizeByLocalDay(loc *time.Location) map[string]DailyWindowSummary {
 	result := make(map[string]DailyWindowSummary)
 	if s == nil {
 		return result
 	}
-	if loc == nil {
-		loc, _ = timeutil.LoadLocation("")
-	}
+	loc = timeutil.OrDefaultLocation(loc)
 
 	for _, r := range s.Feedings {
 		ts, err := timeutil.ParseTimestamp(r.RecordedAt)
@@ -205,6 +201,7 @@ func (s *WindowSnapshot) SummarizeByLocalDay(loc *time.Location) map[string]Dail
 		day := result[key]
 		switch r.Subtype {
 		case HealthSubtypeTemperature:
+			day.Health.TempCount++
 			if r.TemperatureC != nil && (day.Health.MaxTempC == nil || *r.TemperatureC > *day.Health.MaxTempC) {
 				v := *r.TemperatureC
 				day.Health.MaxTempC = &v

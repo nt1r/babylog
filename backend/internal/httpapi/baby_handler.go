@@ -1,7 +1,6 @@
 package httpapi
 
 import (
-	"errors"
 	"log/slog"
 	"net/http"
 
@@ -19,21 +18,6 @@ func newBabyHandler(store *baby.Store, logger *slog.Logger) *babyHandler {
 	return &babyHandler{store: store, logger: logger}
 }
 
-// handleErr 统一将 baby 领域层校验与查询错误映射为中文 JSON HTTP 响应。
-func (h *babyHandler) handleErr(c *gin.Context, op string, err error) {
-	var valErr *baby.ValidationError
-	if errors.As(err, &valErr) {
-		c.JSON(http.StatusBadRequest, gin.H{"error": valErr.Error()})
-		return
-	}
-	if errors.Is(err, baby.ErrNotFound) {
-		c.JSON(http.StatusNotFound, gin.H{"error": err.Error()})
-		return
-	}
-	h.logger.Error(op+" failed", "error", err)
-	c.JSON(http.StatusInternalServerError, gin.H{"error": "服务器暂时无法处理请求"})
-}
-
 // listProfiles 处理 GET /api/babies，返回当前登录用户归属的全部宝宝档案列表（按 id 升序）。
 func (h *babyHandler) listProfiles(c *gin.Context) {
 	user, ok := mustAuthUser(c)
@@ -42,7 +26,7 @@ func (h *babyHandler) listProfiles(c *gin.Context) {
 	}
 	profiles, err := h.store.ListByUser(c.Request.Context(), user.ID)
 	if err != nil {
-		h.handleErr(c, "listBabyProfiles", err)
+		writeAPIError(c, h.logger, "listBabyProfiles", err)
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"babies": profiles})
@@ -67,7 +51,7 @@ func (h *babyHandler) createProfile(c *gin.Context) {
 
 	profile, err := h.store.CreateForUser(c.Request.Context(), user.ID, input, loc)
 	if err != nil {
-		h.handleErr(c, "createBabyProfile", err)
+		writeAPIError(c, h.logger, "createBabyProfile", err)
 		return
 	}
 	c.JSON(http.StatusCreated, gin.H{"baby": profile})
@@ -96,7 +80,7 @@ func (h *babyHandler) updateProfile(c *gin.Context) {
 
 	profile, err := h.store.UpdateForUser(c.Request.Context(), user.ID, babyID, input, loc)
 	if err != nil {
-		h.handleErr(c, "updateBabyProfile", err)
+		writeAPIError(c, h.logger, "updateBabyProfile", err)
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"baby": profile})
@@ -113,7 +97,7 @@ func (h *babyHandler) deleteProfile(c *gin.Context) {
 		return
 	}
 	if err := h.store.DeleteForUser(c.Request.Context(), user.ID, babyID); err != nil {
-		h.handleErr(c, "deleteBabyProfile", err)
+		writeAPIError(c, h.logger, "deleteBabyProfile", err)
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"deleted": true})
@@ -138,7 +122,7 @@ func (h *babyHandler) updateDefaultClinic(c *gin.Context) {
 	}
 	updated, err := h.store.UpdateDefaultClinic(c.Request.Context(), user.ID, babyID, input.ClinicName)
 	if err != nil {
-		h.handleErr(c, "updateDefaultClinic", err)
+		writeAPIError(c, h.logger, "updateDefaultClinic", err)
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"default_clinic_name": updated})

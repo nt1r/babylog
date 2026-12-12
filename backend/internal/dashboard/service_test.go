@@ -1,11 +1,40 @@
 package dashboard
 
 import (
+	"errors"
 	"testing"
 	"time"
 
 	"github.com/nt1r/babylog/backend/internal/timeutil"
 )
+
+// 验证趋势回溯天数解析：省略默认 7 天，合法区间 [1, 90]，越界或非整数返回 ValidationError。
+func TestParseTrendDays(t *testing.T) {
+	valid := []struct {
+		raw  string
+		want int
+	}{
+		{"", 7},
+		{"  ", 7},
+		{"1", 1},
+		{"14", 14},
+		{"90", 90},
+	}
+	for _, tc := range valid {
+		got, err := parseTrendDays(tc.raw)
+		if err != nil || got != tc.want {
+			t.Errorf("parseTrendDays(%q) = (%d, %v), 预期 (%d, nil)", tc.raw, got, err, tc.want)
+		}
+	}
+
+	for _, bad := range []string{"0", "-3", "91", "abc"} {
+		_, err := parseTrendDays(bad)
+		var valErr *ValidationError
+		if !errors.As(err, &valErr) {
+			t.Errorf("parseTrendDays(%q) 预期 ValidationError，实际 %v", bad, err)
+		}
+	}
+}
 
 // 验证全天照护节律（Care Rhythm）5 个本地时段的分界时刻（05/09/12/18/21 时）。
 func TestDaySlotLabel(t *testing.T) {

@@ -1,4 +1,5 @@
-import { babyApiRequest, useBabyMutation, useBabyQuery } from '@/lib/baby-api';
+import { babyApiRequest, invalidateBabyDomain, useBabyMutation, useBabyQuery } from '@/lib/baby-api';
+import { ApiError } from '@/lib/http';
 import type { exportVaccineVisitIcs } from '@/lib/ics';
 import { babyVaccineCatalogQueryKey, babyVaccinesQueryKey } from '@/lib/query-client';
 
@@ -156,6 +157,33 @@ export type VaccineCategoryFilter = 'all' | VaccineCategory;
 /** 疫苗总览查询的 5 分钟缓存窗口，避免侧栏角标与首页看板切换时重复拉取。 */
 export const VACCINE_OVERVIEW_STALE_MS = 5 * 60_000;
 
+interface VaccineDerivedMetrics {
+  readonly nipPercent: number;
+  readonly optionalPercent: number;
+  readonly overdueTotal: number;
+  readonly dueSoonTotal: number;
+  readonly attentionTotal: number;
+}
+
+/** 统一派生疫苗总览的完成进度与待关注聚合数，供导航角标、首页看板卡片与疫苗页总览共用。 */
+export function summarizeVaccineMetrics(summary: VaccineSummary | undefined): VaccineDerivedMetrics {
+  if (!summary) {
+    return { nipPercent: 0, optionalPercent: 0, overdueTotal: 0, dueSoonTotal: 0, attentionTotal: 0 };
+  }
+  const nipPercent = summary.nip_total > 0 ? Math.round((summary.nip_completed / summary.nip_total) * 100) : 0;
+  const optionalPercent =
+    summary.optional_total > 0 ? Math.round((summary.optional_completed / summary.optional_total) * 100) : 0;
+  const overdueTotal = summary.overdue_count + summary.scheduled_overdue_count;
+  const dueSoonTotal = summary.due_soon_count + summary.scheduled_soon_count;
+  return {
+    nipPercent,
+    optionalPercent,
+    overdueTotal,
+    dueSoonTotal,
+    attentionTotal: overdueTotal + dueSoonTotal,
+  };
+}
+
 /**
  * 计算疫苗导航角标待关注数量与紧急程度：
  * 产院出生疫苗待确认与逾期/临期统计可能重叠，取两者较大值避免同一剂重复累加。
@@ -167,10 +195,10 @@ export function computeVaccineAttentionBadge(summary: VaccineSummary | undefined
   if (!summary) {
     return { count: 0, urgent: false };
   }
-  const overdueTotal = summary.overdue_count + summary.scheduled_overdue_count;
-  const dueSoonTotal = summary.due_soon_count + summary.scheduled_soon_count;
-  const baseCount = overdueTotal + dueSoonTotal;
-  const count = summary.birth_confirm_pending ? Math.max(summary.birth_pending_dose_ids.length, baseCount) : baseCount;
+  const { overdueTotal, attentionTotal } = summarizeVaccineMetrics(summary);
+  const count = summary.birth_confirm_pending
+    ? Math.max(summary.birth_pending_dose_ids.length, attentionTotal)
+    : attentionTotal;
   return { count, urgent: overdueTotal > 0 };
 }
 
@@ -366,6 +394,21 @@ export function formatDoseShortTitle(dose: Pick<VaccineDose, 'short_name' | 'dos
   return dose.total_doses > 1 ? `${dose.short_name} 第${dose.dose_number}剂` : dose.short_name;
 }
 
+function matchesVaccineStatusFilter(dose: VaccineDose, statusFilter: VaccineStatusFilter): boolean {
+  switch (statusFilter) {
+    case 'attention':
+      return isAttentionAlertState(dose.alert_state);
+    case 'scheduled':
+      return dose.status === 'scheduled';
+    case 'pending':
+      return dose.status === 'pending';
+    case 'completed':
+      return dose.status === 'completed';
+    default:
+      return true;
+  }
+}
+
 /** 按状态与分类筛选疫苗剂次（其中 attention 聚合四类紧急/临期提醒态）。 */
 export function filterVaccineDoses(
   doses: readonly VaccineDose[],
@@ -376,19 +419,45 @@ export function filterVaccineDoses(
     if (categoryFilter !== 'all' && dose.category !== categoryFilter) {
       return false;
     }
-    switch (statusFilter) {
-      case 'attention':
-        return isAttentionAlertState(dose.alert_state);
-      case 'scheduled':
-        return dose.status === 'scheduled';
-      case 'pending':
-        return dose.status === 'pending';
-      case 'completed':
-        return dose.status === 'completed';
-      default:
-        return true;
-    }
+    return matchesVaccineStatusFilter(dose, statusFilter);
   });
+}
+
+/** 单遍遍历交叉统计状态与分类两维筛选胶囊的命中剂次数，避免反复过滤整表。 */
+export function countVaccineFilters(
+  doses: readonly VaccineDose[],
+  statusFilter: VaccineStatusFilter,
+  categoryFilter: VaccineCategoryFilter,
+): {
+  readonly statusCounts: Record<VaccineStatusFilter, number>;
+  readonly categoryCounts: Record<VaccineCategoryFilter, number>;
+} {
+  const statusCounts: Record<VaccineStatusFilter, number> = {
+    all: 0,
+    attention: 0,
+    scheduled: 0,
+    pending: 0,
+    completed: 0,
+  };
+  const categoryCounts: Record<VaccineCategoryFilter, number> = {
+    all: 0,
+    nip: 0,
+    optional: 0,
+  };
+
+  for (const dose of doses) {
+    if (categoryFilter === 'all' || dose.category === categoryFilter) {
+      statusCounts.all += 1;
+      if (isAttentionAlertState(dose.alert_state)) statusCounts.attention += 1;
+      statusCounts[dose.status] += 1;
+    }
+    if (matchesVaccineStatusFilter(dose, statusFilter)) {
+      categoryCounts.all += 1;
+      categoryCounts[dose.category] += 1;
+    }
+  }
+
+  return { statusCounts, categoryCounts };
 }
 
 interface AgeStageGroup {
@@ -633,6 +702,57 @@ export function useUpdateVaccineDoseMutation() {
         body: params.input,
       }),
     invalidate: 'vaccines-clinic',
+  });
+}
+
+interface ConfirmBirthDosesResult {
+  readonly confirmedCount: number;
+  readonly failedCount: number;
+  readonly firstErrorMessage: string | null;
+}
+
+/**
+ * 顺序确认多剂产院出生疫苗（乙肝第 1 剂与卡介苗允许各自携带不同接种日）：
+ * 全部提交完成后统一触发一次疫苗总览刷新，避免循环中途重复刷新并在部分失败时准确回报结果。
+ */
+export function useConfirmBirthDosesMutation() {
+  return useBabyMutation({
+    mutationFn: async (
+      babyId,
+      requests: ReadonlyArray<{ readonly id: number; readonly input: UpdateVaccineDoseInput }>,
+      queryClient,
+    ): Promise<ConfirmBirthDosesResult> => {
+      let confirmedCount = 0;
+      let failedCount = 0;
+      let firstErrorMessage: string | null = null;
+      try {
+        for (const req of requests) {
+          try {
+            await babyApiRequest<{ dose: VaccineDose }>(babyId, `/vaccines/${req.id}`, {
+              tz: true,
+              method: 'PUT',
+              body: req.input,
+            });
+            confirmedCount += 1;
+          } catch (cause) {
+            failedCount += 1;
+            if (!firstErrorMessage) {
+              firstErrorMessage = cause instanceof Error ? cause.message : '确认失败，请稍后重试';
+            }
+            // 会话失效（401）时立即中止后续剂次请求，避免重复触发鉴权失败。
+            if (cause instanceof ApiError && cause.status === 401) {
+              failedCount += requests.length - confirmedCount - failedCount;
+              break;
+            }
+          }
+        }
+      } finally {
+        if (confirmedCount > 0) {
+          invalidateBabyDomain(queryClient, babyId, 'vaccines');
+        }
+      }
+      return { confirmedCount, failedCount, firstErrorMessage };
+    },
   });
 }
 

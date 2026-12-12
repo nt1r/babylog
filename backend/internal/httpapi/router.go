@@ -11,6 +11,7 @@ import (
 
 	"github.com/nt1r/babylog/backend/internal/auth"
 	"github.com/nt1r/babylog/backend/internal/baby"
+	"github.com/nt1r/babylog/backend/internal/dailylog"
 	"github.com/nt1r/babylog/backend/internal/dashboard"
 	"github.com/nt1r/babylog/backend/internal/database"
 	"github.com/nt1r/babylog/backend/internal/export"
@@ -50,6 +51,7 @@ func NewRouter(opts Options) *gin.Engine {
 	dashboardSvc := dashboard.NewService(recordStore).WithClock(clock)
 	exportSvc := export.NewService(recordStore).WithClock(clock)
 	vaccineStore := vaccines.NewStore(gormDB).WithClock(clock)
+	dailyLogSvc := dailylog.NewService(recordStore, vaccineStore).WithClock(clock)
 
 	r := gin.New()
 	r.RedirectTrailingSlash = false
@@ -102,6 +104,9 @@ func NewRouter(opts Options) *gin.Engine {
 					dashGroup := babyGroup.Group("/dashboard")
 					dashGroup.GET("/summary", dashH.getSummary)
 					dashGroup.GET("/trends", dashH.getTrends)
+
+					dailyLogH := newDailyLogHandler(dailyLogSvc, logger)
+					dailyLogH.registerRoutes(babyGroup.Group("/daily-log"))
 
 					expH := newExportHandler(exportSvc, logger)
 					babyGroup.GET("/export/xlsx", expH.exportXLSX)

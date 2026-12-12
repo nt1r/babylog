@@ -1,7 +1,6 @@
 package httpapi
 
 import (
-	"errors"
 	"log/slog"
 	"net/http"
 
@@ -31,30 +30,11 @@ func (h *adminUsersHandler) registerRoutes(group *gin.RouterGroup) {
 	group.POST("/:id/reset-password", h.resetPassword)
 }
 
-func (h *adminUsersHandler) handleErr(c *gin.Context, op string, err error) {
-	var valErr *auth.ValidationError
-	switch {
-	case errors.Is(err, auth.ErrRateLimited):
-		c.JSON(http.StatusTooManyRequests, gin.H{"error": err.Error()})
-	case errors.As(err, &valErr):
-		c.JSON(http.StatusBadRequest, gin.H{"error": valErr.Error()})
-	case errors.Is(err, auth.ErrAdminProtected):
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
-	case errors.Is(err, auth.ErrUsernameExists):
-		c.JSON(http.StatusConflict, gin.H{"error": err.Error()})
-	case errors.Is(err, auth.ErrUserNotFound):
-		c.JSON(http.StatusNotFound, gin.H{"error": err.Error()})
-	default:
-		h.logger.Error(op+" failed", "error", err)
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "服务器暂时无法处理请求"})
-	}
-}
-
 // listUsers 处理 GET /api/admin/users，返回全部用户的非敏感账号元数据（不含宝宝或记录数）。
 func (h *adminUsersHandler) listUsers(c *gin.Context) {
 	users, err := h.store.ListUsers(c.Request.Context())
 	if err != nil {
-		h.handleErr(c, "listUsers", err)
+		writeAPIError(c, h.logger, "listUsers", err)
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"users": users})
@@ -62,25 +42,22 @@ func (h *adminUsersHandler) listUsers(c *gin.Context) {
 
 // createUser 处理 POST /api/admin/users，创建普通用户并默认标记 must_change_password = true。
 func (h *adminUsersHandler) createUser(c *gin.Context) {
-	obj, status, msg := readStrictJSONObject(c, "请使用 JSON 格式提交数据", "请求数据格式不正确", "请输入有效的用户名和初始密码")
-	if status != 0 {
+	var input struct {
+		Username *string `json:"username"`
+		Password *string `json:"password"`
+	}
+	if status, msg := decodeAuthJSONBody(c, &input); status != 0 {
 		c.JSON(status, gin.H{"error": msg})
 		return
 	}
-	if len(obj) != 2 {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "请求数据格式不正确"})
-		return
-	}
-	username, userOK := obj["username"].(string)
-	password, passOK := obj["password"].(string)
-	if !userOK || !passOK {
+	if input.Username == nil || input.Password == nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "请输入有效的用户名和初始密码"})
 		return
 	}
 
-	created, err := h.store.CreateUser(c.Request.Context(), username, password, true)
+	created, err := h.store.CreateUser(c.Request.Context(), *input.Username, *input.Password, true)
 	if err != nil {
-		h.handleErr(c, "createUser", err)
+		writeAPIError(c, h.logger, "createUser", err)
 		return
 	}
 	c.JSON(http.StatusCreated, gin.H{"user": created})
@@ -95,7 +72,7 @@ func (h *adminUsersHandler) updateUser(c *gin.Context) {
 	var input struct {
 		Disabled *bool `json:"disabled"`
 	}
-	if status, msg := decodeJSONBody(c, &input); status != 0 {
+	if status, msg := decodeAuthJSONBody(c, &input); status != 0 {
 		c.JSON(status, gin.H{"error": msg})
 		return
 	}
@@ -106,7 +83,7 @@ func (h *adminUsersHandler) updateUser(c *gin.Context) {
 
 	updated, err := h.store.SetUserDisabledByID(c.Request.Context(), id, *input.Disabled)
 	if err != nil {
-		h.handleErr(c, "updateUser", err)
+		writeAPIError(c, h.logger, "updateUser", err)
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"user": updated})
@@ -119,24 +96,21 @@ func (h *adminUsersHandler) resetPassword(c *gin.Context) {
 	if !ok {
 		return
 	}
-	obj, status, msg := readStrictJSONObject(c, "请使用 JSON 格式提交数据", "请求数据格式不正确", "请输入有效的新密码")
-	if status != 0 {
+	var input struct {
+		Password *string `json:"password"`
+	}
+	if status, msg := decodeAuthJSONBody(c, &input); status != 0 {
 		c.JSON(status, gin.H{"error": msg})
 		return
 	}
-	if len(obj) != 1 {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "请求数据格式不正确"})
-		return
-	}
-	password, passOK := obj["password"].(string)
-	if !passOK {
+	if input.Password == nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "请输入有效的新密码"})
 		return
 	}
 
-	updated, err := h.store.ResetUserPasswordByID(c.Request.Context(), id, password, true)
+	updated, err := h.store.ResetUserPasswordByID(c.Request.Context(), id, *input.Password, true)
 	if err != nil {
-		h.handleErr(c, "resetUserPassword", err)
+		writeAPIError(c, h.logger, "resetUserPassword", err)
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"user": updated})

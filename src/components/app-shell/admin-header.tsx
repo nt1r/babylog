@@ -1,7 +1,6 @@
 import { Link, useRouterState } from '@tanstack/react-router';
 import { PlusIcon, Search } from 'lucide-react';
 import { BabySwitcher } from '@/components/app-shell/baby-switcher';
-import { getShortcutModifierSymbol } from '@/components/app-shell/command-palette';
 import { ThemeSwitcher } from '@/components/app-shell/theme-switcher';
 import { UserMenu } from '@/components/app-shell/user-menu';
 import {
@@ -18,6 +17,7 @@ import { Separator } from '@/components/ui/separator';
 import { SidebarTrigger } from '@/components/ui/sidebar';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { useActiveBabyId } from '@/lib/baby';
+import { getShortcutModifierSymbol } from '@/lib/commands';
 import { findNavItemByPath, isAccountLevelRoute, openContextualCreate } from '@/navigation/menu';
 import { useOverlayStore } from '@/stores/overlays';
 
@@ -33,7 +33,7 @@ export function AdminHeader() {
   const modSymbol = getShortcutModifierSymbol();
 
   return (
-    <header className="sticky top-0 z-10 shrink-0 border-b border-border/75 bg-background/85 pt-[env(safe-area-inset-top)] backdrop-blur-md md:rounded-t-2xl md:pt-0">
+    <header className="sticky top-0 z-10 shrink-0 border-b border-border/80 bg-background/95 pt-[env(safe-area-inset-top)] md:rounded-t-2xl md:pt-0">
       <div className="flex h-14 items-center justify-between gap-2 px-4 md:gap-3 md:px-6">
         <div className="flex min-w-0 items-center gap-2 md:gap-2.5">
           <SidebarTrigger />
