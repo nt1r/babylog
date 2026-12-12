@@ -16,6 +16,7 @@ import (
 
 	"github.com/nt1r/babylog/backend/internal/auth"
 	"github.com/nt1r/babylog/backend/internal/baby"
+	"github.com/nt1r/babylog/backend/internal/dailylog"
 	"github.com/nt1r/babylog/backend/internal/dashboard"
 	"github.com/nt1r/babylog/backend/internal/export"
 	"github.com/nt1r/babylog/backend/internal/records"
@@ -157,6 +158,7 @@ func writeAPIError(c *gin.Context, logger *slog.Logger, op string, err error) {
 		entryGuardErr   *records.EntryGuardError
 		vaccinesValErr  *vaccines.ValidationError
 		dashboardValErr *dashboard.ValidationError
+		dailyLogValErr  *dailylog.ValidationError
 		exportValErr    *export.ValidationError
 	)
 	switch {
@@ -178,6 +180,8 @@ func writeAPIError(c *gin.Context, logger *slog.Logger, op string, err error) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": vaccinesValErr.Error()})
 	case errors.As(err, &dashboardValErr):
 		c.JSON(http.StatusBadRequest, gin.H{"error": dashboardValErr.Error()})
+	case errors.As(err, &dailyLogValErr):
+		c.JSON(http.StatusBadRequest, gin.H{"error": dailyLogValErr.Error()})
 	case errors.As(err, &exportValErr):
 		c.JSON(http.StatusBadRequest, gin.H{"error": exportValErr.Error()})
 	case errors.Is(err, auth.ErrAdminProtected), errors.Is(err, vaccines.ErrCannotDeleteNIP):

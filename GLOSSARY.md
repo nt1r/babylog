@@ -68,6 +68,10 @@ _Avoid_: Presets, auto-fill cache
 Timezone-aware overview combining today's care KPI summaries (including Health Observation for temperature and today's medicine), time-since-last-care indicators, multi-day feeding/sleep trends, Care Rhythm distribution, vaccine attention alerts/progress, and latest growth highlights.
 _Avoid_: Analytics, reports
 
+**Daily Log**:
+A read-only, timezone-aware single-day and multi-day review workspace (`/daily`, 「每日日志」) aggregating a Baby Profile's full-day summaries, all-day items (Growth measurements, teething, completed vaccines, untimed scheduled vaccines), unified chronological timeline (Daily Records and timed scheduled vaccines, with cross-midnight Sleep projected onto both involved days), and calendar activity/vaccine date markers.
+_Avoid_: Diary editor, journal notes, activity feed
+
 **Care Rhythm**:
 The distribution of Daily Records across five ordered local time-of-day slots: `清晨` (05:00–08:59), `上午` (09:00–11:59), `下午` (12:00–17:59), `傍晚` (18:00–20:59), and `夜间` (21:00–04:59).
 _Avoid_: Activity heatmap, hourly histogram

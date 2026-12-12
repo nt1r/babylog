@@ -155,8 +155,8 @@ Add BabyLog to your iOS or Android home screen for a native-like full-screen exp
       <p>Covers <strong>Feeding</strong> (direct breastfeeding, bottle-fed breast milk, formula, solid food), <strong>Sleep</strong> (daytime naps &amp; nighttime sleep with automatic midnight splitting), <strong>Care</strong> (diaper details/color, baths, custom care), and <strong>Health</strong> (temperature &amp; medicine). Remembers habitual milk volumes, breastfeeding side, and regular medicines; supports atomic <strong>Batch Backfill</strong> for co-occurring feeding and diaper entries with continuous progression and one-click undo.</p>
     </td>
     <td width="50%" valign="top">
-      <h3>📊 Multi-Dimensional Insights &amp; Dashboard</h3>
-      <p>The home Dashboard shows baby age, time since last feeding/diaper change, and today's totals at a glance. The dedicated <strong>Insights</strong> workspace switches across <strong>7 / 14 / 30 / 90 days</strong> to visualize milk breakdown, left/right breastfeeding balance, solid-food acceptance, nap vs. nighttime sleep continuity, diaper patterns, and temperature/medicine trends.</p>
+      <h3>📊 Daily Log, Insights &amp; Dashboard</h3>
+      <p>The home Dashboard shows baby age, time since last feeding/diaper change, and today's totals at a glance. The dedicated read-only <strong>Daily Log</strong> workspace (<code>/daily</code>) lets you review every event of a day—or up to 90 days—in one place with a mobile week strip, dot-marked calendar, cross-midnight sleep splits, and multi-select category filters, while <strong>Insights</strong> visualizes <strong>7 / 14 / 30 / 90-day</strong> multi-dimensional trends.</p>
     </td>
   </tr>
   <tr>

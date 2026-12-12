@@ -15,6 +15,7 @@ import { Route as ChangePasswordRouteImport } from './routes/change-password'
 import { Route as LoginRouteImport } from './routes/login'
 import { Route as OnboardingRouteImport } from './routes/onboarding'
 import { Route as AppCareRouteImport } from './routes/_app/care'
+import { Route as AppDailyRouteImport } from './routes/_app/daily'
 import { Route as AppDashboardRouteImport } from './routes/_app/dashboard'
 import { Route as AppFeedingRouteImport } from './routes/_app/feeding'
 import { Route as AppGrowthRouteImport } from './routes/_app/growth'
@@ -53,6 +54,11 @@ const OnboardingRoute = OnboardingRouteImport.update({
 const AppCareRoute = AppCareRouteImport.update({
   id: '/care',
   path: '/care',
+  getParentRoute: () => AppRoute,
+} as any)
+const AppDailyRoute = AppDailyRouteImport.update({
+  id: '/daily',
+  path: '/daily',
   getParentRoute: () => AppRoute,
 } as any)
 const AppDashboardRoute = AppDashboardRouteImport.update({
@@ -112,6 +118,7 @@ export interface FileRoutesByFullPath {
   '/login': typeof LoginRoute
   '/onboarding': typeof OnboardingRoute
   '/care': typeof AppCareRoute
+  '/daily': typeof AppDailyRoute
   '/dashboard': typeof AppDashboardRoute
   '/feeding': typeof AppFeedingRoute
   '/growth': typeof AppGrowthRoute
@@ -129,6 +136,7 @@ export interface FileRoutesByTo {
   '/login': typeof LoginRoute
   '/onboarding': typeof OnboardingRoute
   '/care': typeof AppCareRoute
+  '/daily': typeof AppDailyRoute
   '/dashboard': typeof AppDashboardRoute
   '/feeding': typeof AppFeedingRoute
   '/growth': typeof AppGrowthRoute
@@ -148,6 +156,7 @@ export interface FileRoutesById {
   '/login': typeof LoginRoute
   '/onboarding': typeof OnboardingRoute
   '/_app/care': typeof AppCareRoute
+  '/_app/daily': typeof AppDailyRoute
   '/_app/dashboard': typeof AppDashboardRoute
   '/_app/feeding': typeof AppFeedingRoute
   '/_app/growth': typeof AppGrowthRoute
@@ -167,6 +176,7 @@ export interface FileRouteTypes {
     | '/login'
     | '/onboarding'
     | '/care'
+    | '/daily'
     | '/dashboard'
     | '/feeding'
     | '/growth'
@@ -184,6 +194,7 @@ export interface FileRouteTypes {
     | '/login'
     | '/onboarding'
     | '/care'
+    | '/daily'
     | '/dashboard'
     | '/feeding'
     | '/growth'
@@ -202,6 +213,7 @@ export interface FileRouteTypes {
     | '/login'
     | '/onboarding'
     | '/_app/care'
+    | '/_app/daily'
     | '/_app/dashboard'
     | '/_app/feeding'
     | '/_app/growth'
@@ -264,6 +276,13 @@ declare module '@tanstack/react-router' {
       path: '/care'
       fullPath: '/care'
       preLoaderRoute: typeof AppCareRouteImport
+      parentRoute: typeof AppRoute
+    }
+    '/_app/daily': {
+      id: '/_app/daily'
+      path: '/daily'
+      fullPath: '/daily'
+      preLoaderRoute: typeof AppDailyRouteImport
       parentRoute: typeof AppRoute
     }
     '/_app/dashboard': {
@@ -341,6 +360,7 @@ declare module '@tanstack/react-router' {
 
 interface AppRouteChildren {
   AppCareRoute: typeof AppCareRoute
+  AppDailyRoute: typeof AppDailyRoute
   AppDashboardRoute: typeof AppDashboardRoute
   AppFeedingRoute: typeof AppFeedingRoute
   AppGrowthRoute: typeof AppGrowthRoute
@@ -355,6 +375,7 @@ interface AppRouteChildren {
 
 const AppRouteChildren: AppRouteChildren = {
   AppCareRoute: AppCareRoute,
+  AppDailyRoute: AppDailyRoute,
   AppDashboardRoute: AppDashboardRoute,
   AppFeedingRoute: AppFeedingRoute,
   AppGrowthRoute: AppGrowthRoute,

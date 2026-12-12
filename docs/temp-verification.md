@@ -34,9 +34,9 @@ pnpm verify:ui "$TMP_DIR/preview.tsx" --out "$TMP_DIR"
 ```
 
 常用参数：
-- `--out <dir>`：批量输出 `mobile-light.png`、`mobile-dark.png`、`desktop-light.png`、`desktop-dark.png` 到临时目录（内置处理 `?theme=dark` 类名写入、macOS `390px` 窄屏容器及 Base UI `Drawer`/`Dialog`/`AlertDialog` Portal 限宽，自动探测横向溢出并捕获 Vite 转换错误与页面运行时异常返回非零退出码）；省略 `--out` 与 `--dump-dom` 时仅启动服务并打印 `PREVIEW_URL` 供交互调试。
+- `--out <dir>`：批量输出 `mobile-light.png`、`mobile-dark.png`、`desktop-light.png`、`desktop-dark.png` 到临时目录（内置处理 `?theme=dark` 类名写入、macOS `390px` 窄屏容器及 Base UI `Drawer`/`Dialog`/`AlertDialog` Portal 限宽，自动探测横向溢出、长页滚动后 `position: sticky` 吸顶脱离，并捕获 Vite 转换错误与页面运行时异常返回非零退出码）；省略 `--out` 与 `--dump-dom` 时仅启动服务并打印 `PREVIEW_URL` 供交互调试。
 - `--dump-dom`：输出无头渲染后的 DOM 到 stdout（默认单视口 `mobile-light`），便于直接断言 `data-starting-style` / `data-open` 等交互过渡属性。
-- `--views mobile-light,desktop-dark`：按需筛选视口；`--budget 3500`：调高虚拟时钟预算；`--no-animations`：禁用过渡与动画以定格终态配色；`--fail-on-overflow`：任一视口检出横向溢出时返回非零退出码。
+- `--views mobile-light,desktop-dark`：按需筛选视口；`--budget 3500`：调高虚拟时钟预算；`--no-animations`：禁用过渡与动画以定格终态配色；`--fail-on-overflow`：任一视口检出横向溢出时返回非零退出码；`--fail-on-sticky`：长页滚动探针检出 `sticky` 元素脱离视口时返回非零退出码。
 
 核验要点（截图留在 `$TMPDIR`，用读图工具审视后随 `trap` 或 `rm -rf` 一并清理）：
 - 重点核对：390px 窄屏是否出现关键提醒截断、磁贴数值异常折行或横向溢出（`scrollWidth > clientWidth`）、卡片内容是否贴边（无水平内边距）或留白过大、同层级字号是否统一、相邻语义色（如成功/信息/提醒）区分度、暗色可读性，以及涉及侧边栏改动时的**桌面折叠态（图标态）与展开态**视觉；整页较长时，除全页图外对新增顶部摘要/卡片区块单独截一帧近景，或用 `getComputedStyle` 校验 `[data-slot="card-content"]` 实际水平留白 > 0（除非父 `[data-slot="card"]` 显式提供水平留白）。

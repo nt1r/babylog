@@ -544,3 +544,40 @@ func (s *Store) readRecentClinics(ctx context.Context, babyID int64) ([]string, 
 	}
 	return clinics, nil
 }
+
+// ListCompletedAndScheduledInRange 只读查询指定宝宝在闭区间 [startDate, endDate] 内的已接种与已预约剂次，
+// 并按 todayKey 派生对应的提醒状态（completed / scheduled / scheduled_soon / scheduled_overdue）；
+// 该查询绝不触发 NIP 懒初始化写入，且忽略未预约的 pending 剂次。
+func (s *Store) ListCompletedAndScheduledInRange(
+	ctx context.Context,
+	babyID int64,
+	startDate, endDate, todayKey string,
+) ([]RangeDose, error) {
+	if babyID <= 0 || startDate == "" || endDate == "" || endDate < startDate {
+		return nil, nil
+	}
+
+	var rows []DoseRecord
+	if err := s.db.WithContext(ctx).
+		Where(
+			"baby_id = ? AND ((status = ? AND vaccinated_at >= ? AND vaccinated_at <= ?) OR (status = ? AND scheduled_date >= ? AND scheduled_date <= ?))",
+			babyID, StatusCompleted, startDate, endDate, StatusScheduled, startDate, endDate,
+		).
+		Order("id ASC").
+		Find(&rows).Error; err != nil {
+		return nil, err
+	}
+
+	out := make([]RangeDose, 0, len(rows))
+	for _, r := range rows {
+		alertState := AlertCompleted
+		if r.Status == StatusScheduled && r.ScheduledDate != nil {
+			alertState = deriveAlertState(StatusScheduled, calendarDayDiff(*r.ScheduledDate, todayKey))
+		}
+		out = append(out, RangeDose{
+			Dose:       r,
+			AlertState: alertState,
+		})
+	}
+	return out, nil
+}
