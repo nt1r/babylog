@@ -1,39 +1,29 @@
-# Deepening
+# 加深模块与依赖分类策略
 
-How to deepen a cluster of shallow modules safely, given its dependencies. Assumes the vocabulary in [SKILL.md](SKILL.md): **module**, **interface**, **seam**, **adapter**.
+当你确定要把一簇浅模块合并为一个深模块，或需要判断“这里到底该不该抽 `interface`/可替换边界”时，按依赖类型分类处理。概念沿用 [SKILL.md](SKILL.md)。
 
-Before turning these design recommendations into test changes, read the target project's instructions and referenced testing policy; that policy is authoritative. Where an explicit user request is required, identify its authorized scope before changing Git-managed tests or test infrastructure. A deepening recommendation, bug fix, risk assessment, AC, Ticket/spec or this skill cannot grant or expand that authorization. Without it, leave tracked tests unchanged, including existing assertions; use existing permitted commands or project-permitted temporary verification, and explain any needed test change before requesting approval. When temporary verification must stay outside the repository, use a system temporary directory outside every Git worktree, keep it out of project Git/runners/CI, and remove its artifacts. Dependency categories below describe testability, not permission to create adapters, fixtures or tests. Projects without those restrictions retain their own workflow.
+## 四类依赖处理策略
 
-## Dependency categories
+评估一个待加深模块或新模块时，先判断它依赖了什么：
 
-When assessing a candidate for deepening, classify its dependencies. The category determines how the deepened module is tested across its seam.
+### 1. 纯进程内计算与内存状态（无 I/O）
+- **特征**：数据解析、格式转换、公式换算、过滤规则、状态机、内存结构操作。
+- **做法**：直接合并为一个深模块，**无需额外抽可替换边界**。通过公开对外接口直接调用与验证即可。
 
-### 1. In-process
+### 2. 可本地模拟的依赖
+- **特征**：存在轻量、可靠的本地运行实例（如临时 SQLite 数据库、临时目录文件、`httptest.Server` 本地服务、内存状态存储）。
+- **做法**：优先让测试直接搭配本地运行实例跑通整个深模块，**不必为了单测强行在模块外层多抽一层抽象接口**。仅在确实存在多种生产实现（例如多种存储后端切换）时再保留外部可替换边界。
 
-Pure computation, in-memory state, no I/O. Always deepenable: merge the modules and test through the new interface directly. No adapter needed.
+### 3. 跨网络但可控的自有依赖
+- **特征**：自有后端 HTTP API（如前端 `src/lib/*` 领域客户端调用 Go 服务端）、内部 HTTP/RPC 通道。
+- **做法**：在合适的业务语义层切出精简的可替换边界（如只暴露业务动作 `createRecord(input)`，而不是透出底层请求拼装与错误解包细节）。核心模块持有业务协调逻辑，传输细节作为具体实现注入：生产环境用真实网络实现，测试环境用内存模拟对象。
 
-### 2. Local-substitutable
+### 4. 不可控的外部系统 / 运行时环境 / 第三方服务
+- **特征**：系统时钟与浏览器宿主环境（如本地存储、网络状态）、第三方平台 API、外部通知/鉴权服务。
+- **做法**：将外部访问封装在最小可替换边界后，由调用方注入。生产环境接入真实实现，测试环境注入可控的假实现（Fake/Mock，如固定时钟），专门验证超时、断连、非法响应、跨日时区边界与降级等异常场景。
 
-Dependencies that have local test stand-ins (PGLite for Postgres, in-memory filesystem). Deepenable if the stand-in exists. The deepened module is tested with the stand-in running in the test suite. The seam is internal; no port at the module's external interface.
+## 边界克制原则
 
-### 3. Remote but owned (Ports & Adapters)
-
-Your own services across a network boundary (microservices, internal APIs). Define a **port** (interface) at the seam. The deep module owns the logic; the transport is injected as an **adapter**. Tests use an in-memory adapter. Production uses an HTTP/gRPC/queue adapter.
-
-Recommendation shape: *"Define a port at the seam, implement an HTTP adapter for production and an in-memory adapter for testing, so the logic sits in one deep module even though it's deployed across a network."*
-
-### 4. True external (Mock)
-
-Third-party services (Stripe, Twilio, etc.) you don't control. The deepened module takes the external dependency as an injected port; tests provide a mock adapter.
-
-## Seam discipline
-
-- **One adapter means a hypothetical seam. Two adapters means a real one.** Don't introduce a port unless at least two adapters are justified (typically production + test). A single-adapter seam is just indirection.
-- **Internal seams vs external seams.** A deep module can have internal seams (private to its implementation, used by its own tests) as well as the external seam at its interface. Don't expose internal seams through the interface just because tests use them.
-
-## Testing strategy: replace, don't layer
-
-- Where the project-policy gate permits replacing tests, remove obsolete shallow-module unit tests only within the authorized scope, once equivalent coverage at the deepened interface exists. Otherwise leave them unchanged and report the proposed replacement for user approval.
-- For test changes permitted by the gate, write tests at the deepened module's interface. The **interface is the test surface**.
-- Tests assert on observable outcomes through the interface, not internal state.
-- Tests should survive internal refactors, since they describe behaviour, not implementation. If a test has to change when the implementation changes, it's testing past the interface.
+- **警惕假想边界**：如果一个 `interface` 只有一个真实实现，且连测试都可以用本地运行实例或纯函数直接覆盖，就删掉这层抽象，等第二种真实实现出现时再切。
+- **区分对外边界与内部拆分**：深模块内部可以保留私有辅助结构与私有接口，但不要为了给内部细碎函数写测试而把它们提升为公开导出符号。
+- **合并后清理冗余浅层测试**：把多个浅模块合并加深后，原来绑死在内部小函数上的脆性测试可以删掉，改为通过新模块的对外接口验证可观察行为，使测试能经受后续内部重构而不轻易失效。
