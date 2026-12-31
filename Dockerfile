@@ -17,7 +17,7 @@ COPY src ./src
 RUN pnpm build:web
 
 # Stage 2: 交叉编译零 CGO Go 单二进制并内嵌前端静态产物
-FROM --platform=$BUILDPLATFORM golang:1.27.4-alpine AS server-builder
+FROM --platform=$BUILDPLATFORM golang:1.27.5-alpine AS server-builder
 
 ARG TARGETOS=linux
 ARG TARGETARCH
