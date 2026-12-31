@@ -25,12 +25,7 @@ export type GrowthRecordIntent =
   | { readonly mode: 'edit'; readonly record: HealthRecord };
 
 export type GlobalOverlayId =
-  | 'quick-record'
-  | 'growth-record'
-  | 'batch-record'
-  | 'export'
-  | 'add-baby'
-  | 'command-palette';
+  'quick-record' | 'growth-record' | 'batch-record' | 'export' | 'add-baby' | 'command-palette';
 
 const BABY_SCOPED_OVERLAYS: ReadonlySet<GlobalOverlayId> = new Set([
   'quick-record',
