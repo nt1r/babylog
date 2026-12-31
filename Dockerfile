@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 
 # Stage 1: 构建前端生产产物（静态文件与目标架构无关，固定在构建机原生平台执行以避免 QEMU 模拟开销）
-FROM --platform=$BUILDPLATFORM node:26.15.0-alpine AS web-builder
+FROM --platform=$BUILDPLATFORM node:26.15.1-alpine AS web-builder
 
 WORKDIR /app
 RUN npm install -g pnpm@12.21.0
@@ -17,7 +17,7 @@ COPY src ./src
 RUN pnpm build:web
 
 # Stage 2: 交叉编译零 CGO Go 单二进制并内嵌前端静态产物
-FROM --platform=$BUILDPLATFORM golang:1.27.4-alpine AS server-builder
+FROM --platform=$BUILDPLATFORM golang:1.27.5-alpine AS server-builder
 
 ARG TARGETOS=linux
 ARG TARGETARCH
