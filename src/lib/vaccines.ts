@@ -6,13 +6,7 @@ import { babyVaccineCatalogQueryKey, babyVaccinesQueryKey } from '@/lib/query-cl
 export type VaccineCategory = 'nip' | 'optional';
 export type VaccineStatus = 'pending' | 'scheduled' | 'completed';
 type VaccineAlertState =
-  | 'completed'
-  | 'scheduled'
-  | 'scheduled_soon'
-  | 'scheduled_overdue'
-  | 'upcoming'
-  | 'due_soon'
-  | 'overdue';
+  'completed' | 'scheduled' | 'scheduled_soon' | 'scheduled_overdue' | 'upcoming' | 'due_soon' | 'overdue';
 
 export interface VaccineDose {
   id: number;
